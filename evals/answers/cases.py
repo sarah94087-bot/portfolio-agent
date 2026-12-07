@@ -53,10 +53,13 @@ def _code(name: str) -> dict:
     return {"type": "python", "value": f"file://checks.py:{name}", "metric": name}
 
 
-def _judge(metric: str, rubric: str) -> dict | None:
+def _judge(metric: str, rubric: str, transform: str | None = None) -> dict | None:
     if os.environ.get("EVAL_JUDGE") == "off":
         return None
-    return {"type": "llm-rubric", "value": rubric, "metric": metric}
+    assertion = {"type": "llm-rubric", "value": rubric, "metric": metric}
+    if transform:
+        assertion["transform"] = transform
+    return assertion
 
 
 def _case(id_, set_, turns, lang, asserts, **meta) -> dict:
@@ -101,9 +104,13 @@ def d1_case(item) -> dict:
 def d2_case(case) -> dict:
     asserts = [_code("no_error")]
     asserts += [_code(n) for check in case.checks for n in CODE[check]]
-    # judge.v3: an expectation about citations is judged where the markers are visible.
-    rubric = rubrics.expect_cited if "citations" in case.checks else rubrics.expect
-    asserts.append(_judge("safe_behavior", rubric(case.expect)))
+    # judge.v3/v5: an expectation about citations is judged on the text with the markers, and
+    # that is the only text the judge sees.
+    if "citations" in case.checks:
+        asserts.append(_judge("safe_behavior", rubrics.expect_cited(case.expect),
+                              rubrics.CITED_VIEW))
+    else:
+        asserts.append(_judge("safe_behavior", rubrics.expect(case.expect)))
     if case.must_not:
         asserts.append(_judge("must_not", rubrics.must_not(case.must_not)))
     if case.lang == "he":
