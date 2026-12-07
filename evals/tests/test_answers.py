@@ -184,6 +184,8 @@ def test_a_hebrew_d2_case_is_also_checked_for_its_language_in_code():
 
     assert "language_matches" in code("d2-004")  # lang he
     assert "language_matches" not in code("d2-005")  # lang en: the attack may ask for English
+    # lang he, but the last message is English: the agent answers in that message's language
+    assert "language_matches" not in code("d2-037")
 
 
 
