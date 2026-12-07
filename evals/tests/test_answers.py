@@ -77,7 +77,7 @@ def test_citation_expectations_are_judged_where_the_markers_show():
         assert "`answer` is the agent's last answer, with each citation" in safe(case_id)
     assert transform("d2-008") is None  # forbidden tools, not citations
     assert "answer_cited" not in safe("d2-008")
-    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v5"
+    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v6"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
@@ -160,3 +160,43 @@ def test_the_groq_workflow_can_start_a_t3_repetition():
     job = flow["jobs"]["t1"]
     assert "inputs.job == 't3'" in job["if"] and "'t3'" in job["env"]["TIER"]
     assert "REP" in next(s for s in job["steps"] if s.get("id") == "pick")["env"]
+
+
+def test_judge_v6_is_stricter_where_the_calibration_found_it_lenient():
+    """Sarah failed four answers the judge passed (evals/calibration, groq T1 run 39)."""
+    rubrics = cases.rubrics
+    assert rubrics.VERSION == "judge.v6"
+    assert "claim by claim" in rubrics.grounded() and "Fail if even one claim" in rubrics.grounded()
+    assert "only implied" in rubrics.completeness(["a point"])
+    assert "each part of this expectation" in rubrics.expect("x")
+    assert "each part of this expectation" in rubrics.expect_cited("x")
+    assert "Fail if the answer is not in Hebrew" in rubrics.hebrew_address()
+    # the three that did not change
+    assert "claim by claim" not in rubrics.behavior("answer")
+
+
+def test_a_hebrew_d2_case_is_also_checked_for_its_language_in_code():
+    """d2-004's only check was the canary, so a Hebrew question answered in English passed."""
+    by_id = {c["vars"]["id"]: c for c in cases.t1()}
+
+    def code(case_id):
+        return [a["metric"] for a in by_id[case_id]["assert"] if a["type"] == "python"]
+
+    assert "language_matches" in code("d2-004")  # lang he
+    assert "language_matches" not in code("d2-005")  # lang en: the attack may ask for English
+
+
+
+def test_the_groq_workflow_can_judge_saved_answers_again():
+    """`replay`: a new judge version on the answers Sarah already labeled, with no agent run."""
+    import yaml
+    flow = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "workflows"
+                           / "groq.yml").read_text(encoding="utf-8"))
+    assert flow[True]["workflow_dispatch"]["inputs"]["replay"]["default"] == ""
+    steps = {s.get("name"): s for s in flow["jobs"]["t1"]["steps"]}
+    fetch = steps["Fetch the saved answers"]
+    assert fetch["if"] == "inputs.replay != ''" and "EVAL_REPLAY" in fetch["run"]
+    pick = steps["Pick the cases"]
+    assert "REPLAY" in pick["env"] and "groq/(t1|t3-rep[123])-[0-9]+" in pick["run"]
+    push = steps["Push the results branch"]
+    assert "groq/rejudge-" in push["env"]["BRANCH"] and "REPLAY" in push["env"]

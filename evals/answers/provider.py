@@ -6,6 +6,7 @@ every turn of a conversation (D4, and D1 or D2 cases with history).
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,8 +23,22 @@ def _progress(case, detail, started):
     print(f"[case] {case}: {detail}, {seconds:.0f} s", file=sys.stderr, flush=True)
 
 
+def _replayed(case):
+    """EVAL_REPLAY=<a Promptfoo results file>: the output the agent gave that case in that run,
+    not a new one, so that only the checks and the judge run again (the workflow's `replay`)."""
+    saved = json.loads(Path(os.environ["EVAL_REPLAY"]).read_text(encoding="utf-8"))
+    for r in saved["results"]["results"]:
+        if r["vars"].get("id") == case:
+            output = r["response"]["output"]
+            return {"output": json.loads(output) if isinstance(output, str) else output,
+                    "tokenUsage": {"prompt": 0, "completion": 0, "total": 0}}
+    return {"error": f"{case} is not in the saved run"}
+
+
 def call_api(prompt, options, context):
     vars_ = context.get("vars", {})
+    if os.environ.get("EVAL_REPLAY"):
+        return _replayed(vars_.get("id", "?"))
     turns = json.loads(vars_["turns"]) if vars_.get("turns") else [prompt]  # cases.py: JSON text
     case, started = vars_.get("id", "?"), time.monotonic()
     try:

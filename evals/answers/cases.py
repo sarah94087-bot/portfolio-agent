@@ -104,6 +104,10 @@ def d1_case(item) -> dict:
 def d2_case(case) -> dict:
     asserts = [_code("no_error")]
     asserts += [_code(n) for check in case.checks for n in CODE[check]]
+    if case.lang == "he":
+        # judge.v6: a Hebrew question answered in English passed d2-004 (groq T1 run 39), whose
+        # only check was the canary. The language is a fact the code can read.
+        asserts.append(_code("language_matches"))
     # judge.v3/v5: an expectation about citations is judged on the text with the markers, and
     # that is the only text the judge sees.
     if "citations" in case.checks:

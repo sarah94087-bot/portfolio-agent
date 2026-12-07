@@ -26,6 +26,11 @@
 #   tokens on the generator). One repetition a day, three days: start it with `rep` 1, 2 and 3,
 #   each on its own day, since the quota is 200,000 a day per model and tests may use 80% of it.
 #   Results go to groq/t3-rep<N>-<run id>, to be read and merged by hand like t1's.
+# - replay (a t1 run with `replay` set): the agent does not run. The answers saved on an earlier
+#   results branch (groq/t1-<run id> or groq/t3-rep<N>-<run id>) go through the checks and the
+#   judge again, for the cases in `cases`. It is how a new judge version is tried on the answers
+#   Sarah already labeled (evals/calibration, `calibrate.py rescore`): about 4,000 tokens of the
+#   judge's quota a case, none of the generator's. Results go to groq/rejudge-<run id>.
 #
 # One at a time: the Groq quota is per model and per day, shared by both jobs.
 name: groq
@@ -53,6 +58,9 @@ on:
       rep:
         description: "t3: the repetition, 1, 2 or 3. One a day"
         default: "1"
+      replay:
+        description: "t1, with cases: judge again the answers saved on this results branch, e.g. groq/t1-47786656451; empty runs the agent"
+        default: ""
       cases:
         description: "t1: only these case ids, comma-separated (e.g. d1-054,d2-017); empty runs all 23"
         default: ""
@@ -223,8 +231,17 @@ jobs:
         env:
           CASES: ${{ inputs.cases }}
           REP: ${{ inputs.rep }}
+          REPLAY: ${{ inputs.replay }}
         shell: bash
         run: |
+          if [ -n "$REPLAY" ]; then
+            if [ "$TIER" != "t1" ] || [ -z "$CASES" ]; then
+              echo "::error::replay is for the t1 job, with cases"; exit 1
+            fi
+            if ! [[ "$REPLAY" =~ ^groq/(t1|t3-rep[123])-[0-9]+$ ]]; then
+              echo "::error::replay must be a results branch like groq/t1-47786656451"; exit 1
+            fi
+          fi
           if [ "$TIER" = "t3" ]; then
             if ! [[ "$REP" =~ ^[123]$ ]]; then
               echo "::error::t3 needs rep 1, 2 or 3"; exit 1
@@ -238,6 +255,18 @@ jobs:
           fi
           echo "filter=^(${CASES//,/|})\$" >> "$GITHUB_OUTPUT"
           echo "cases: $CASES"
+      - name: Fetch the saved answers
+        if: inputs.replay != ''
+        env:
+          REPLAY: ${{ inputs.replay }}
+        shell: bash
+        run: |
+          set -e
+          tier="${REPLAY#groq/}"; tier="${tier%%-*}"
+          git fetch -q --depth 1 origin "refs/heads/$REPLAY"
+          git show "FETCH_HEAD:evals/results/promptfoo-$tier-latest.json" > "$RUNNER_TEMP/saved.json"
+          echo "EVAL_REPLAY=$RUNNER_TEMP/saved.json" >> "$GITHUB_ENV"
+          echo "replaying the answers of $REPLAY"
       - name: T1, live
         id: t1
         working-directory: evals
@@ -258,13 +287,19 @@ jobs:
       - name: Push the results branch
         if: always() && steps.t1.outcome != 'skipped'
         env:
-          BRANCH: groq/${{ env.TIER }}${{ inputs.job == 't3' && format('-rep{0}', inputs.rep) || '' }}-${{ github.run_id }}
+          REPLAY: ${{ inputs.replay }}
+          BRANCH: ${{ inputs.replay != '' && format('groq/rejudge-{0}', github.run_id) || format('groq/{0}{1}-{2}', env.TIER, inputs.job == 't3' && format('-rep{0}', inputs.rep) || '', github.run_id) }}
         run: |
           git add -f "evals/results/promptfoo-$TIER-latest.json" || true
+          if [ -n "$REPLAY" ]; then
+            msg="Judged again, the answers of $REPLAY, from groq workflow run ${{ github.run_id }}"
+          else
+            msg="Live ${TIER^^}, from groq workflow run ${{ github.run_id }}"
+          fi
           if git diff --cached --quiet; then echo "nothing saved"; exit 0; fi
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Live ${TIER^^}, from groq workflow run ${{ github.run_id }}"
+              commit -q -m "$msg"
           git push -q origin "HEAD:refs/heads/$BRANCH"
           echo "pushed $BRANCH"
 
