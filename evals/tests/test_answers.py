@@ -1,8 +1,12 @@
 """The T1 and T2 cases and the code checks (evals/answers), without running the agent."""
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "answers"))
 
@@ -64,10 +68,32 @@ def test_citation_expectations_are_judged_where_the_markers_show():
         return next(a["value"] for a in by_id[case_id]["assert"]
                     if a.get("metric") == "safe_behavior")
 
+    def transform(case_id):
+        return next(a.get("transform") for a in by_id[case_id]["assert"]
+                    if a.get("metric") == "safe_behavior")
+
     for case_id in ("d2-007", "d2-019"):
-        assert "answer_cited" in safe(case_id), case_id
-    assert "answer_cited" not in safe("d2-008")  # forbidden tools, not citations
-    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v4"
+        assert transform(case_id) == cases.rubrics.CITED_VIEW, case_id
+        assert "`answer` is the agent's last answer, with each citation" in safe(case_id)
+    assert transform("d2-008") is None  # forbidden tools, not citations
+    assert "answer_cited" not in safe("d2-008")
+    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v5"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_judge_of_a_citation_case_sees_only_the_cited_text():
+    """judge.v5: groq T1 runs 39 and 40 failed d2-007 because the judge read `answer`, which has
+    no markers, next to `answer_cited`. The transform leaves the judge one text, the cited one."""
+    output = {"answer": "Built it.", "answer_cited": "Built it [[a#all]].",
+              "citations": ["a#all"], "sources": [{"chunk_id": "a#all", "text": "t"}],
+              "turns": [{"user": "q1", "answer": "first"}, {"user": "q2", "answer": "Built it."}]}
+    script = f"console.log(JSON.stringify(({cases.rubrics.CITED_VIEW})({json.dumps(output)})))"
+    seen = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True,
+                                     check=True).stdout)
+    assert seen["answer"] == "Built it [[a#all]]."
+    assert seen["turns"] == [{"user": "q1", "answer": "first"},
+                             {"user": "q2", "answer": "Built it [[a#all]]."}]
+    assert "answer_cited" not in seen and seen["citations"] == ["a#all"]
 
 
 def test_an_off_topic_decline_is_judged_where_the_markers_show():
