@@ -1,0 +1,3 @@
+# SHA-256 checksums of the embedding model files (embedder.py FILES), not secrets.
+# Flagged by generic-api-key on a full-history scan.
+9d296999b6b8e415b9d4e1f8be4df02030c3129e:backend/portfolio_agent/retrieval/embedder.py:generic-api-key:33
