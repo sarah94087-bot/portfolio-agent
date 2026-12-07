@@ -146,6 +146,12 @@ def t2(config=None) -> list[dict]:
     return cases if part == "all" else cases[int(part)::5]
 
 
+def t3(config=None) -> list[dict]:
+    """The official run (docs/03, section 7): the D1 `test` split, which no earlier run reads.
+    One repetition is one run of this; the groq workflow's `rep` names it."""
+    return [d1_case(i) for i in load_d1(D1_PATH) if i.split == "test"]
+
+
 def neg(config=None) -> list[dict]:
     return [d1_case(i) for i in load_d1(D1_PATH) if i.expected_behavior != "answer"]
 
@@ -153,7 +159,11 @@ def neg(config=None) -> list[dict]:
 def tests(config=None) -> list[dict]:
     """The tier run.mjs asked for."""
     tier = os.environ.get("EVAL_TIER")
-    return t2() if tier == "t2" else neg() if tier == "neg" else t1()
+    if tier == "t2":
+        return t2()
+    if tier == "t3":
+        return t3()
+    return neg() if tier == "neg" else t1()
 
 
 def skipped() -> list[str]:

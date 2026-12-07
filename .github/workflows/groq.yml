@@ -22,6 +22,11 @@
 # - abstain_full: stage 5b part 2, the same on the whole text of each candidate, only for the
 #   questions the 150-token run graded below 2 (38). Saved next to the first file, same branch.
 #
+# - t3: the official run (docs/03, section 7), the D1 `test` split (25 questions, about 160,000
+#   tokens on the generator). One repetition a day, three days: start it with `rep` 1, 2 and 3,
+#   each on its own day, since the quota is 200,000 a day per model and tests may use 80% of it.
+#   Results go to groq/t3-rep<N>-<run id>, to be read and merged by hand like t1's.
+#
 # One at a time: the Groq quota is per model and per day, shared by both jobs.
 name: groq
 
@@ -29,9 +34,9 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "stage4, t1, neg, d3, abstain or abstain_full"
+        description: "stage4, t1, t3, neg, d3, abstain or abstain_full"
         type: choice
-        options: [stage4, t1, neg, d3, abstain, abstain_full]
+        options: [stage4, t1, t3, neg, d3, abstain, abstain_full]
         default: stage4
       run:
         description: "stage4: the run number (2 or 3)"
@@ -45,6 +50,9 @@ on:
       model:
         description: "stage4: the reranker's model; empty is the measured gpt-oss-120b. Use a new run number for another model"
         default: ""
+      rep:
+        description: "t3: the repetition, 1, 2 or 3. One a day"
+        default: "1"
       cases:
         description: "t1: only these case ids, comma-separated (e.g. d1-054,d2-017); empty runs all 23"
         default: ""
@@ -171,7 +179,7 @@ jobs:
         run: cat "$RUNNER_TEMP/stage4.txt" >> "$GITHUB_STEP_SUMMARY" || true
 
   t1:
-    if: inputs.job == 't1' || inputs.job == 'neg'
+    if: inputs.job == 't1' || inputs.job == 't3' || inputs.job == 'neg'
     runs-on: ubuntu-latest
     # Results are written only at the end, so the limit must clear the longest run: the first
     # live run hit 90 minutes and saved nothing.
@@ -190,7 +198,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://agent:agent@localhost:5432/agent
       EVAL_DATABASE_URL: postgresql://agent:agent@localhost:5432/agent
-      TIER: ${{ inputs.job == 'neg' && 'neg' || 't1' }}
+      TIER: ${{ inputs.job == 'neg' && 'neg' || inputs.job == 't3' && 't3' || 't1' }}
       EMBEDDING_MODEL_DIR: ${{ github.workspace }}/../models/multilingual-e5-small
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -214,8 +222,15 @@ jobs:
         id: pick
         env:
           CASES: ${{ inputs.cases }}
+          REP: ${{ inputs.rep }}
         shell: bash
         run: |
+          if [ "$TIER" = "t3" ]; then
+            if ! [[ "$REP" =~ ^[123]$ ]]; then
+              echo "::error::t3 needs rep 1, 2 or 3"; exit 1
+            fi
+            echo "t3 repetition $REP"
+          fi
           CASES="${CASES// /}"
           if [ -z "$CASES" ]; then echo "all cases"; exit 0; fi
           if ! [[ "$CASES" =~ ^d[0-9]-[0-9]{3}(,d[0-9]-[0-9]{3})*$ ]]; then
@@ -243,13 +258,13 @@ jobs:
       - name: Push the results branch
         if: always() && steps.t1.outcome != 'skipped'
         env:
-          BRANCH: groq/${{ env.TIER }}-${{ github.run_id }}
+          BRANCH: groq/${{ env.TIER }}${{ inputs.job == 't3' && format('-rep{0}', inputs.rep) || '' }}-${{ github.run_id }}
         run: |
           git add -f "evals/results/promptfoo-$TIER-latest.json" || true
           if git diff --cached --quiet; then echo "nothing saved"; exit 0; fi
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Live T1, from groq workflow run ${{ github.run_id }}"
+              commit -q -m "Live ${TIER^^}, from groq workflow run ${{ github.run_id }}"
           git push -q origin "HEAD:refs/heads/$BRANCH"
           echo "pushed $BRANCH"
 
