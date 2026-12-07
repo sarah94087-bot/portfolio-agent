@@ -17,6 +17,8 @@
 | `CANARY_TOKEN` | ערך אקראי חדש (למטה) | Vercel |
 | `PUBLICATION_TERMS` | לא מפתח, רשימת מונחים. מחליפים רק אם היא דלפה | GitHub Secrets, וגם Dependabot Secrets |
 
+**שימי לב ל-Langfuse:** נכון ל-7.12.2026 אין ב-Vercel משתני `LANGFUSE_*`, כלומר הניטור כבוי בפרודקשן והמפתחות יושבים רק ב-GitHub Secrets (המחיקה היומית ב-`retention.yml` משתמשת בהם). אם מדליקים ניטור בפרודקשן, המפתחות צריכים להיות גם ב-Vercel, ואז גם שם מחליפים אותם.
+
 - **Vercel:** https://vercel.com/karuki/portfolio-agent/settings/environment-variables
 - **GitHub Secrets:** https://github.com/sarah94087-bot/portfolio-agent/settings/secrets/actions
 - **Dependabot Secrets:** https://github.com/sarah94087-bot/portfolio-agent/settings/secrets/dependabot
