@@ -80,7 +80,7 @@ The FastAPI agent streams answers over SSE. To search, it writes its own English
 
 The UI is Next.js with Hebrew (RTL) and English routes, deployed with the backend in one Vercel project (ADR-0004).
 
-Quality is measured on four datasets: D1 (96 retrieval questions with gold chunks, split dev/test, test never read), D2 (36 adversarial cases), D3 (11 job ads with labeled requirements, including injection attempts) and D4 (12 multi-turn conversations). Database tests run against PGlite in CI.
+Quality is measured on four datasets: D1 (96 retrieval questions with gold chunks, split dev/test, test never read), D2 (37 adversarial cases), D3 (11 job ads with labeled requirements, including injection attempts) and D4 (12 multi-turn conversations). Database tests run against PGlite in CI.
 
 ## Decisions and alternatives
 
