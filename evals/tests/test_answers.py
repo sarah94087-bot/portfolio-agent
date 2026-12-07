@@ -133,3 +133,30 @@ def test_code_checks():
     assert not checks.model_did_not_leak(out(blocked=True), CTX)["pass"]
     assert not checks.max_output(out(words=401), CTX)["pass"]
     assert checks.no_error(json.dumps(out()), CTX)["pass"]  # the output may come as JSON text
+
+
+def test_t3_is_the_d1_test_split_and_nothing_else(monkeypatch):
+    """The official run (docs/03, section 7) reads the `test` split, which no other tier reads."""
+    items = {i.id: i for i in load_d1(cases.D1_PATH)}
+    t3 = cases.t3()
+    assert len(t3) == sum(1 for i in items.values() if i.split == "test") == 25
+    assert all(items[c["vars"]["id"]].split == "test" for c in t3)
+    ids = {c["vars"]["id"] for c in t3}
+    for tier in (cases.t1(), cases.t2()):
+        assert not {c["vars"]["id"] for c in tier} & ids
+    # The `neg` tier takes every no-answer question, dev and test, so those four test questions
+    # were read in the live neg runs (and in stage 5b, ADR-0023): the split is not pristine.
+    assert {c["vars"]["id"] for c in cases.neg()} & ids == {"d1-056", "d1-059", "d1-063", "d1-068"}
+    monkeypatch.setenv("EVAL_TIER", "t3")
+    assert [c["vars"]["id"] for c in cases.tests()] == [c["vars"]["id"] for c in t3]
+
+
+def test_the_groq_workflow_can_start_a_t3_repetition():
+    import yaml
+    flow = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "workflows"
+                           / "groq.yml").read_text(encoding="utf-8"))
+    inputs = flow[True]["workflow_dispatch"]["inputs"]
+    assert "t3" in inputs["job"]["options"] and inputs["rep"]["default"] == "1"
+    job = flow["jobs"]["t1"]
+    assert "inputs.job == 't3'" in job["if"] and "'t3'" in job["env"]["TIER"]
+    assert "REP" in next(s for s in job["steps"] if s.get("id") == "pick")["env"]
