@@ -1,7 +1,10 @@
 """The progress line of the Promptfoo provider: the run's log is public."""
 
+import json
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "answers"))
 
@@ -51,3 +54,16 @@ def test_the_switch_text_names_a_missing_retry_after():
     assert agent._switch({"from": "a", "reason": "too_large", "retry_after": None, "at": 2.5}) \
         == "a:too_large(retry ?, at 2.5s)"
     assert agent._switch({"from": "a", "reason": "invalid_tool"}) == "a:invalid_tool"
+
+
+def test_a_replay_returns_the_saved_answer_and_never_runs_the_agent(monkeypatch, tmp_path):
+    saved = tmp_path / "saved.json"
+    output = {"answer": "saved answer", "model": "gpt-oss-120b", "sources": []}
+    saved.write_text(json.dumps({"results": {"results": [
+        {"vars": {"id": "d1-001"}, "response": {"output": output}}]}}), encoding="utf-8")
+    monkeypatch.setenv("EVAL_REPLAY", str(saved))
+    monkeypatch.setattr(provider, "run", lambda turns: pytest.fail("the agent ran"))
+    out = provider.call_api(QUESTION, {}, CONTEXT)
+    assert out["output"] == output and out["tokenUsage"]["total"] == 0
+    missing = provider.call_api(QUESTION, {}, {"vars": {"id": "d1-002"}})
+    assert missing == {"error": "d1-002 is not in the saved run"}

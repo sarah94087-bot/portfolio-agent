@@ -84,3 +84,30 @@ def test_score_gives_kappa_per_metric_and_names_the_disagreements(run, tmp_path)
     grounded = report["metrics"]["grounded"]
     assert grounded["disagreements"] == [flipped] and 0.7 < grounded["kappa"] < 1.0
     assert grounded["accepted"] and grounded["agreement"].startswith(f"{grounded['n'] - 1}/")
+
+
+def test_rescore_pairs_sarah_s_labels_with_a_later_run_and_shows_what_changed(tmp_path):
+    first = {"grounded": True, "behavior": True}  # the first judge passed everything
+    labels, judge = tmp_path / "labels.yaml", tmp_path / "judge.json"
+    run1 = tmp_path / "run1.json"
+    run1.write_text(json.dumps({"results": {"results": [
+        result(f"d1-{i:03d}", first) for i in range(1, 5)]}}), encoding="utf-8")
+    calibrate.sample(run1, labels, judge)
+    items = yaml.safe_load(labels.read_text(encoding="utf-8"))
+    for i in items:  # Sarah fails the grounded answer of d1-001 and passes the rest
+        i["label"] = "fail" if i["key"] == "d1-001/grounded" else "pass"
+    labels.write_text(yaml.safe_dump(items, allow_unicode=True), encoding="utf-8")
+    run2 = tmp_path / "run2.json"  # the new judge fails d1-001/grounded, and d1-002/behavior
+    second = [result("d1-001", {"grounded": False, "behavior": True}),
+              result("d1-002", {"grounded": True, "behavior": False}),
+              result("d1-003", {"grounded": True, "behavior": True},
+                     model="groq/qwen/qwen3.8-27b")]  # no verdict: the judge's own family
+    run2.write_text(json.dumps({"results": {"results": second}}), encoding="utf-8")
+    report = calibrate.rescore(run2, labels, judge)
+    assert report["metrics"]["grounded"]["disagreements"] == []  # it caught the fail
+    assert report["metrics"]["behavior"]["disagreements"] == ["d1-002/behavior"]
+    changed = {(c["key"], c["first"], c["now"]) for c in report["changed"]}
+    assert changed == {("d1-001/grounded", "pass", "fail"),
+                       ("d1-002/behavior", "pass", "fail")}
+    assert set(report["missing"]) == {"d1-003/grounded", "d1-003/behavior",
+                                      "d1-004/grounded", "d1-004/behavior"}

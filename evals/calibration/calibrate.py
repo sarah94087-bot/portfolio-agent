@@ -3,11 +3,17 @@
     python calibration/calibrate.py sample results/promptfoo-t1-latest.json
     (Sarah fills `label` in calibration/labels.yaml: pass or fail)
     python calibration/calibrate.py score
+    python calibration/calibrate.py rescore results/promptfoo-t1-latest.json
 
 `sample` draws about 60 of the judge's decisions from a Promptfoo run, spread over the metrics,
 and writes them to labels.yaml without the judge's verdict, so Sarah labels blind. The verdicts
 go to judge.json beside it. Decisions on answers that qwen wrote are left out: qwen is the
 judge, and a model grading itself is what the rule of section 4 exists to avoid.
+
+`rescore` does the same against a new run's verdicts and keeps the labels: after a new judge
+version re-judges the saved answers (the groq workflow's `replay`), it shows whether the judge now
+agrees with Sarah, and which of her labeled items it changed its mind on. A labeled item the new
+run has no verdict for (a failed judge call, or an answer qwen wrote) is listed and left out.
 
 `score` pairs each label with the judge's verdict and reports Cohen's kappa per metric, with a
 bootstrap interval and the raw agreement. The judge is accepted on a metric at kappa >= 0.7;
@@ -131,14 +137,35 @@ def sample(results_path: Path, labels: Path = LABELS, judge: Path = JUDGE,
 
 def score(labels: Path = LABELS, judge: Path = JUDGE) -> dict:
     items = yaml.safe_load(labels.read_text(encoding="utf-8")) or []
-    verdicts = json.loads(judge.read_text(encoding="utf-8"))["verdicts"]
+    saved = json.loads(judge.read_text(encoding="utf-8"))
+    return _report(items, saved["verdicts"], saved["results"])
+
+
+def rescore(results_path: Path, labels: Path = LABELS, judge: Path = JUDGE) -> dict:
+    """Sarah's labels against the verdicts of a later run, with what changed since the first."""
+    items = yaml.safe_load(labels.read_text(encoding="utf-8")) or []
+    first = json.loads(judge.read_text(encoding="utf-8"))["verdicts"]
+    now = {d["key"]: {"judge": d["judge"], "reason": d["judge_reason"], "model": d["model"]}
+           for d in decisions(results_path)}
+    labeled = [i for i in items if i.get("label") in ("pass", "fail")]
+    missing = [i["key"] for i in labeled if i["key"] not in now]
+    report = _report([i for i in labeled if i["key"] in now], now, results_path.name)
+    report["missing"] = missing
+    report["changed"] = [{"key": i["key"], "sarah": i["label"], "first": first[i["key"]]["judge"],
+                          "now": now[i["key"]]["judge"]}
+                         for i in labeled if i["key"] in now
+                         and now[i["key"]]["judge"] != first[i["key"]]["judge"]]
+    return report
+
+
+def _report(items: list[dict], verdicts: dict, results: str) -> dict:
     unlabeled = [i["key"] for i in items if i.get("label") not in ("pass", "fail")]
     pairs = defaultdict(list)
     for i in items:
         if i.get("label") in ("pass", "fail"):
             pairs[i["metric"]].append((i["label"], verdicts[i["key"]]["judge"]))
-    report = {"date": date.today().isoformat(), "results": json.loads(
-        judge.read_text(encoding="utf-8"))["results"], "unlabeled": unlabeled, "metrics": {}}
+    report = {"date": date.today().isoformat(), "results": results, "unlabeled": unlabeled,
+              "metrics": {}}
     for metric, ps in sorted(pairs.items()):
         sarah, judged = [p[0] for p in ps], [p[1] for p in ps]
         k = cohen_kappa(sarah, judged)
@@ -163,6 +190,14 @@ def _print(report: dict) -> None:
         print(f"{m:<16}{r['n']:>4}  {k:>6}  {iv:<16} {r['agreement']}  {mark}")
     if report["unlabeled"]:
         print(f"{len(report['unlabeled'])} items have no label yet")
+    if report.get("missing"):
+        print(f"no verdict in the new run for: {', '.join(report['missing'])}")
+    for c in report.get("changed", []):
+        print(f"changed: {c['key']}  Sarah {c['sarah']}, first judge {c['first']}, "
+              f"now {c['now']}")
+    for m, r in report["metrics"].items():
+        if r["disagreements"]:
+            print(f"still disagrees ({m}): {', '.join(r['disagreements'])}")
 
 
 def main(argv: list[str]) -> int:
@@ -173,6 +208,13 @@ def main(argv: list[str]) -> int:
         errors = judge_errors(Path(argv[2]))
         if errors:
             print(f"{len(errors)} rubrics left out, the judge call failed: {', '.join(errors)}")
+        return 0
+    if len(argv) >= 3 and argv[1] == "rescore":
+        report = rescore(Path(argv[2]))
+        _print(report)
+        out = EVALS / "results" / f"calibration-{report['date']}-rescore.json"
+        out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"written to {out.relative_to(EVALS)}")
         return 0
     if len(argv) >= 2 and argv[1] == "score":
         report = score()
