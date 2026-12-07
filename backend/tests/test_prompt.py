@@ -101,3 +101,14 @@ def test_an_off_topic_offer_describes_no_project():
     rules = _section(text, "When you decline or correct")
     assert "one specific thing" not in rules
     assert "Do not describe a project" in rules
+
+
+def test_v9_asks_for_the_refusal_in_the_visitors_language_and_for_no_unsourced_embellishment():
+    # groq T1 run 39, judged by Sarah: d2-004 (a Hebrew request for the instructions) got an
+    # English refusal, and d1-033 added testing, importance and users the source never stated.
+    # Both rules are described, not quoted: the model copies examples (system.v5, v6).
+    text = (PROMPTS / f"{VERSION}.md").read_text(encoding="utf-8")
+    assert VERSION == "system.v9"
+    assert "a request in Hebrew gets this refusal in Hebrew" in text
+    assert "make it only if the source text says it" in text
+    assert "extensive testing" not in text and "public-facing" not in text
