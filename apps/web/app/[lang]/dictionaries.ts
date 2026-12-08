@@ -13,13 +13,13 @@ export const directionOf = (locale: Locale) => (locale === "he" ? "rtl" : "ltr")
 // Neither language is the translated one: edit both together.
 const he = {
   meta: {
-    title: "הסוכן של שרה",
+    title: "שאלו את שרה",
     description: "סוכן AI שעונה על שאלות על הניסיון של שרה הלוי, עם מקורות לכל טענה",
-    shareTitle: "הסוכן של שרה הלוי",
-    shareAlt: "הסוכן של שרה: אני סוכן AI, לא שרה. אני עונה רק ממה שכתוב בתיק שלה.",
+    shareTitle: "שאלו את שרה: הסוכן של שרה הלוי",
+    shareAlt: "שאלו את שרה: אני סוכן AI, לא שרה. אני עונה רק ממה שכתוב בתיק שלה.",
   },
   header: {
-    agentName: "הסוכן של שרה",
+    agentName: "שאלו את שרה",
     aiTag: "סוכן AI",
     nav: "ניווט ראשי",
     about: "על שרה",
@@ -286,13 +286,13 @@ export type Dictionary = typeof he;
 
 const en: Dictionary = {
   meta: {
-    title: "Sarah's agent",
+    title: "Ask Sarah",
     description: "An AI agent that answers questions about Sarah Halevy's experience, with a source for every claim",
-    shareTitle: "Sarah Halevy's AI agent",
-    shareAlt: "Sarah's agent: I'm an AI agent, not Sarah. I only answer from what's in her portfolio.",
+    shareTitle: "Ask Sarah: Sarah Halevy's AI agent",
+    shareAlt: "Ask Sarah: I'm an AI agent, not Sarah. I only answer from what's in her portfolio.",
   },
   header: {
-    agentName: "Sarah's agent",
+    agentName: "Ask Sarah",
     aiTag: "AI agent",
     nav: "Main",
     about: "About Sarah",

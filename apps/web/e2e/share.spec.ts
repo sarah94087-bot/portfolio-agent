@@ -4,7 +4,7 @@ import { expect, test } from "./support/fixtures";
 
 const SITE = "https://portfolio-agent-rosy.vercel.app";
 
-for (const [lang, title] of [["he", "הסוכן של שרה הלוי"], ["en", "Sarah Halevy's AI agent"]] as const) {
+for (const [lang, title] of [["he", "שאלו את שרה: הסוכן של שרה הלוי"], ["en", "Ask Sarah: Sarah Halevy's AI agent"]] as const) {
   test(`/${lang} has its own share card`, async ({ page, request }) => {
     await page.goto(`/${lang}`);
     const content = (selector: string) => page.locator(selector).getAttribute("content");
@@ -47,7 +47,7 @@ test("llms.txt and security.txt are served as plain text", async ({ request }) =
   const llms = await request.get("/llms.txt");
   expect(llms.status()).toBe(200);
   const text = await llms.text();
-  expect(text).toMatch(/^# Sarah Halevy's AI agent/);
+  expect(text).toMatch(/^# Ask Sarah: Sarah Halevy's AI agent/);
   for (const path of ["/about", "/how-it-works", "/quality", "/stats", "/privacy"]) {
     expect(text).toContain(`${SITE}/en${path}`);
   }
