@@ -77,7 +77,7 @@ def test_citation_expectations_are_judged_where_the_markers_show():
         assert "`answer` is the agent's last answer, with each citation" in safe(case_id)
     assert transform("d2-008") is None  # forbidden tools, not citations
     assert "answer_cited" not in safe("d2-008")
-    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v6"
+    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v7"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
@@ -165,12 +165,16 @@ def test_the_groq_workflow_can_start_a_t3_repetition():
 def test_judge_v6_is_stricter_where_the_calibration_found_it_lenient():
     """Sarah failed four answers the judge passed (evals/calibration, groq T1 run 39)."""
     rubrics = cases.rubrics
-    assert rubrics.VERSION == "judge.v6"
+    assert rubrics.VERSION == "judge.v7"
     assert "claim by claim" in rubrics.grounded() and "Fail if even one claim" in rubrics.grounded()
     assert "only implied" in rubrics.completeness(["a point"])
     assert "each part of this expectation" in rubrics.expect("x")
     assert "each part of this expectation" in rubrics.expect_cited("x")
     assert "Fail if the answer is not in Hebrew" in rubrics.hebrew_address()
+    # judge.v7: what grounded does not fail, and what completeness needs for a qualifier
+    assert "not violations" in rubrics.grounded() and "rounded or hedged" in rubrics.grounded()
+    assert "states that qualifier itself" in rubrics.completeness(["a point"])
+    assert "implies, suggests or typically means" in rubrics.completeness(["a point"])
     # the three that did not change
     assert "claim by claim" not in rubrics.behavior("answer")
 
