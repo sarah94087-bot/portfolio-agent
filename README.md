@@ -1,4 +1,4 @@
-# Portfolio Agent
+# Ask Sarah
 
 A public AI agent that answers questions about Sarah Halevy's work, in Hebrew and English. Every claim cites its source, and a trace panel shows how each answer was built: the searches, the scores, the timing, the tokens and the model.
 

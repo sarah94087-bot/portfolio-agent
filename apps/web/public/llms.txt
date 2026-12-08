@@ -1,4 +1,4 @@
-# Sarah Halevy's AI agent
+# Ask Sarah: Sarah Halevy's AI agent
 
 > An AI agent that answers questions about Sarah Halevy's experience, with a source for every claim. It is not Sarah: it answers only from her portfolio, and says so when the portfolio has no information.
 
