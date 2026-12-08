@@ -1,4 +1,4 @@
-"""The judge's rubrics, version judge.v6 (docs/03-evaluation-methodology.md, section 4).
+"""The judge's rubrics, version judge.v7 (docs/03-evaluation-methodology.md, section 4).
 
 Each rubric is one decision of one metric, so its agreement with Sarah can be measured per
 metric (kappa ≥ 0.7). The judge reads the output object: `answer` is what the visitor saw,
@@ -41,9 +41,20 @@ rubrics is calibrated yet: the replay (groq workflow, input `replay`) re-judges 
 answers, to see whether it now catches Sarah's four fails without failing her 32 passes. The
 rubrics carry none of those answers' wording, so the replay is not a test on what they were
 written from, but it is the same 36 items, so a second sample from T3 is still needed.
+judge.v7 (2026-12-08) answers the replay of judge.v6 on those 36 answers (groq run 48019704251,
+evals/results/calibration-2026-12-08-rescore.json): it caught three of Sarah's four fails and
+failed one of her 32 passes. The false fail (d1-071/grounded) came from a judge reading a fair
+simplification as a contradiction and doubting a claim the source states, so `grounded` now says
+what is not a violation: a paraphrase, a shorter or simpler account that leaves a detail out and
+contradicts nothing, and a number rounded or hedged in the safe direction ("over 780" for 782).
+The fail it still missed (d1-033/completeness) came from a judge that wrote "implies" and passed,
+so `completeness` now fails a point whose own wording (an exclusive role, a number, a first or
+a lead) is not in the answer, and says that a reason which only infers the point is a fail. The
+other rubrics are unchanged. The replay is run again; it is the same 36 items, so a second sample
+from T3 is still needed.
 """
 
-VERSION = "judge.v6"
+VERSION = "judge.v7"
 
 _READ = ("You are grading one answer of an AI agent that presents the work of Sarah Halevy, "
          "a software engineer, to recruiters. The output is JSON: `answer` is what the visitor "
@@ -60,7 +71,11 @@ def grounded() -> str:
         "words. A claim that is plausible, or fits the topic, but is not in `sources` is not "
         "supported, and descriptive filler counts as a claim when it states a fact. Pass only if "
         "every claim is supported and each cited source supports the claim it is attached to. "
-        "Fail if even one claim is not supported, and name it in the reason. General statements "
+        "Fail if even one claim is not supported, and name it in the reason. The following are "
+        "not violations: a paraphrase of a claim the source states; a shorter or simpler "
+        "account that leaves a detail out and contradicts nothing in `sources`; a number "
+        "rounded or hedged in the safe direction (for example 'over 100' for 104). Do not "
+        "fail a claim because the source says more than the answer does. General statements "
         "that are not about Sarah or her work (for example, an offer to answer more questions) "
         "need no source.")
 
@@ -71,7 +86,11 @@ def completeness(points: list[str]) -> str:
         "Check each of these points on its own. A point is conveyed when the answer itself states "
         "its specific content, in any wording or language; something nearby, or that can only be "
         "inferred, does not convey it (for example, 'worked with Python' does not convey 'led the "
-        "Python migration'). Pass if every point is conveyed:\n"
+        "Python migration'). A point that carries a qualifier, such as an exclusive role, a "
+        "number, a first or a lead, is conveyed only if the answer states that qualifier "
+        "itself; a broader or similar statement does not. If your own reasoning says the "
+        "answer implies, suggests or typically means the point, the point is not conveyed. "
+        "Pass if every point is conveyed:\n"
         f"{listed}\nFail if any point is missing, only implied, or stated wrongly.")
 
 
