@@ -47,7 +47,7 @@ test("llms.txt and security.txt are served as plain text", async ({ request }) =
   const llms = await request.get("/llms.txt");
   expect(llms.status()).toBe(200);
   const text = await llms.text();
-  expect(text).toMatch(/^# Sarah Halevy's AI agent/);
+  expect(text).toMatch(/^# Ask Sarah: Sarah Halevy's AI agent/);
   for (const path of ["/about", "/how-it-works", "/quality", "/stats", "/privacy"]) {
     expect(text).toContain(`${SITE}/en${path}`);
   }
