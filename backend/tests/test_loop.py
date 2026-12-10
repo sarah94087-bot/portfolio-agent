@@ -48,7 +48,8 @@ def run(provider, **kw):
         events.append((event, data))
 
     result = asyncio.run(run_turn(
-        system_prompt="SYS", history=kw.pop("history", []), user_message="מה היא בנתה?",
+        system_prompt="SYS", history=kw.pop("history", []),
+        user_message=kw.pop("user_message", "מה היא בנתה?"),
         provider=provider, registry=REGISTRY, ctx=None, emit=emit, **kw,
     ))
     return result, events
@@ -369,3 +370,86 @@ def test_a_leaked_canary_ends_the_turn_and_only_the_safe_message_is_kept():
     assert "tok-secret" not in "".join(d["text"] for e, d in events if e == "token")
     assert not [d for e, d in events if e == "step" and d["kind"] == "tool_call"]
     assert len(provider.calls) == 1
+
+
+# ADR-0025: search first, and answer in the question's language. Both off unless asked for.
+
+def run_checked(provider, question, **kw):
+    return run(provider, user_message=question, search_first=True, match_language=True, **kw)
+
+
+def test_a_refusal_with_no_search_is_sent_back_to_search_once():
+    # T3 rep 1, d1-006: an answerable question refused with no tool call at all.
+    provider = Scripted(
+        [TextDelta("That is outside what I cover."), Finish("m", {"output_tokens": 6})],
+        [call(1, "repo change approval"), Finish("m")],
+        [TextDelta("She gave it 60 seconds [[rec#repo change approval]]."), Finish("m")],
+    )
+    result, events = run_checked(provider, "How long does the user get to approve?")
+    assert result.searched_again and result.rounds == 3
+    assert result.text == "She gave it 60 seconds [[rec#repo change approval]]."
+    second = provider.calls[1]
+    assert second["tools"]  # the tools are offered again
+    assert second["messages"][-2] == {"role": "assistant",
+                                      "content": "That is outside what I cover."}
+    assert "search_portfolio" in second["messages"][-1]["content"]
+    starts = [d for e, d in events if e == "step" and d["kind"] == "llm" and d["status"] == "start"]
+    assert starts[1]["summary"] == {"reason": "no_search", "replace_from": 0, "citations_from": 0}
+
+
+def test_an_off_topic_refusal_given_again_is_kept_after_one_try():
+    provider = Scripted([TextDelta("Outside what I cover."), Finish("m")],
+                        [TextDelta("Outside what I cover."), Finish("m")])
+    result, events = run_checked(provider, "What will the weather be tomorrow?")
+    assert result.searched_again and result.text == "Outside what I cover."
+    assert len(provider.calls) == 2  # once only
+    assert "".join(d["text"] for e, d in events if e == "token").endswith("Outside what I cover.")
+
+
+def test_no_search_check_skips_a_turn_that_searched_or_a_conversation_with_chunks():
+    searched = Scripted([call(1, "rag"), Finish("m")], [TextDelta("No info."), Finish("m")])
+    follow_up = Scripted([TextDelta("As I said."), Finish("m")])
+    for provider, kw in ((searched, {}), (follow_up, {"allowed_chunks": frozenset({"o#all"})})):
+        result, _ = run_checked(provider, "What did she build?", **kw)
+        assert not result.searched_again and not provider.rounds
+
+
+def test_an_answer_in_the_other_language_is_written_again_in_the_questions():
+    # T3 rep 1, d1-050: an English question, a Hebrew answer.
+    provider = Scripted(
+        [call(1, "yolo"), Finish("m")],
+        [TextDelta("הפורטפוליו לא מציין את הגרסה [[rec#yolo]]."), Finish("m")],
+        [TextDelta("The portfolio does not name the version [[rec#yolo]]."), Finish("m")],
+    )
+    result, events = run_checked(provider, "Which YOLO version did she pick?")
+    assert result.revised and not result.wrong_language and not result.uncited
+    assert result.text == "The portfolio does not name the version [[rec#yolo]]."
+    third = provider.calls[2]
+    assert third["tools"] == [] and "in English" in third["messages"][-1]["content"]
+    starts = [d for e, d in events if e == "step" and d["kind"] == "llm" and d["status"] == "start"]
+    assert starts[-1]["summary"]["reason"] == "language"
+
+
+def test_one_revision_asks_for_citations_and_language_together():
+    provider = Scripted([call(1, "rag"), Finish("m")], [TextDelta(LONG), Finish("m")],
+                        [TextDelta("היא בנתה את זה [[rec#rag]]."), Finish("m")])
+    result, events = run_checked(provider, "מה היא בנתה?")
+    note = provider.calls[2]["messages"][-1]["content"]
+    assert "[[chunk_id]]" in note and "in Hebrew" in note
+    assert result.revised and not result.uncited and not result.wrong_language
+    assert len(provider.calls) == 3
+
+
+def test_a_mixed_answer_or_a_mixed_question_is_left_alone():
+    mixed = "היא השתמשה ב-RAG עם pgvector ו-Postgres [[rec#rag]]."
+    provider = Scripted([call(1, "rag"), Finish("m")], [TextDelta(mixed), Finish("m")])
+    result, _ = run_checked(provider, "What did she build with RAG?")
+    assert not result.revised and not provider.rounds
+
+
+def test_an_answer_still_in_the_wrong_language_is_kept_and_flagged():
+    he = "הפורטפוליו לא מציין [[rec#yolo]]."
+    provider = Scripted([call(1, "yolo"), Finish("m")], [TextDelta(he), Finish("m")],
+                        [TextDelta(he), Finish("m")])
+    result, _ = run_checked(provider, "Which YOLO version did she pick?")
+    assert result.revised and result.wrong_language and result.text == he

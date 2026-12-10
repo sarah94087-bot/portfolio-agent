@@ -116,6 +116,9 @@ class Deps:
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     table: str = "chunks"
     use_cache: bool = True  # evals turn it off: they measure a fresh answer
+    # ADR-0025: search before answering, and answer in the question's language. Off only in
+    # endpoint tests whose scripted model answers in one round without a search.
+    answer_checks: bool = True
 
 
 DEPS = Deps()
@@ -352,6 +355,7 @@ async def _answer(req: ChatRequest, deps: Deps, caller: Caller, out: _Out) -> No
                 system_prompt=prompt.system_prompt(), history=history,
                 user_message=req.message, provider=provider, registry=REGISTRY, ctx=ctx,
                 emit=out.emit, allowed_chunks=allowed,
+                search_first=deps.answer_checks, match_language=deps.answer_checks,
             )
         except AllModelsFailed as e:
             return await out.error(e.code, "No model can answer right now.", True)
@@ -365,6 +369,8 @@ async def _answer(req: ChatRequest, deps: Deps, caller: Caller, out: _Out) -> No
             "dropped": result.dropped, "blocked": result.blocked, "redacted": result.redacted,
             "language": result.language, "rounds": result.rounds,
             "revised": result.revised, "uncited": result.uncited,  # ADR-0021
+            "searched_again": result.searched_again,  # ADR-0025
+            "wrong_language": result.wrong_language,
             "hit_max_rounds": result.hit_max_rounds, "switches": switches,
         }
         if out.transcript.card:
@@ -395,7 +401,8 @@ async def _answer(req: ChatRequest, deps: Deps, caller: Caller, out: _Out) -> No
                 steps=out.transcript.steps,
             )
         clean = not (result.blocked or switches or result.hit_max_rounds or out.transcript.card
-                     or result.uncited)  # an answer that cites nothing is not served again
+                     or result.uncited  # an answer that cites nothing is not served again
+                     or result.wrong_language)
         if cache_key and clean and out.transcript.text.strip():
             response_cache.put(conn, cache_key, response_cache.Cached(
                 content=out.transcript.content, steps=out.transcript.steps, model=model,
@@ -408,7 +415,9 @@ async def _answer(req: ChatRequest, deps: Deps, caller: Caller, out: _Out) -> No
                                  "total_ms": _since(out.started), "setup_ms": out.setup_ms,
                                  "model": model, "fallback": bool(switches),
                                  "dropped": len(result.dropped), "redacted": result.redacted,
-                                 "revised": result.revised, "uncited": result.uncited})
+                                 "revised": result.revised, "uncited": result.uncited,
+                                 "searched_again": result.searched_again,
+                                 "wrong_language": result.wrong_language})
         await out.emit("done")
 
 

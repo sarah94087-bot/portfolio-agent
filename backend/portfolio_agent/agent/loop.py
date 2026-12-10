@@ -20,7 +20,7 @@ from typing import Any, Protocol
 from portfolio_agent.agent import prompt
 from portfolio_agent.agent.citations import CitationFilter
 from portfolio_agent.agent.emit import Emit
-from portfolio_agent.agent.guard import OutputGuard
+from portfolio_agent.agent.guard import OutputGuard, language
 from portfolio_agent.providers.base import (
     Finish,
     Message,
@@ -53,6 +53,34 @@ CITE_AGAIN = (
     "If the results hold nothing on what was asked, say so."
 )
 MARKER = re.compile(r"\[\[([^\[\]]{1,200})\]\]")
+
+# ADR-0025: the prompt's "search before you answer" and "answer in the visitor's language" did
+# not hold either. In T3 rep 1 (groq run 48327275935) three answerable questions were refused
+# with no search at all (d1-006, d1-016, d1-095), and an English question got a Hebrew answer
+# (d1-050). Both are now checked in code, each with one more round, like the citations.
+SEARCH_FIRST = (
+    "You answered without searching the portfolio. If the question is about Sarah, her work, "
+    "her projects or anything that might be in them, call search_portfolio now and answer "
+    "from its results. Only if it is plainly about something else, give the same answer again."
+)
+LANGUAGE_AGAIN = {
+    "en": "Your answer is not in English, the language of the visitor's question. Rewrite the "
+          "whole answer in English, keeping every [[chunk_id]] as it is.",
+    "he": "Your answer is not in Hebrew, the language of the visitor's question. Rewrite the "
+          "whole answer in Hebrew, keeping every [[chunk_id]] as it is. Technical terms stay "
+          "in English.",
+}
+
+
+def _wrong_language(question: str, answer: str) -> str | None:
+    """The question's language when the answer is plainly in the other one, else None.
+
+    Only a clear Hebrew or English question counts, and only a clear answer in the other
+    language: a mixed one (Hebrew with English terms, or the reverse) is left alone."""
+    asked, wrote = language(question), language(answer)
+    if asked in ("he", "en") and wrote in ("he", "en") and wrote != asked:
+        return asked
+    return None
 
 
 class TextFilter(Protocol):
@@ -93,6 +121,8 @@ class TurnResult:
     dropped: list[str] = field(default_factory=list)  # invalid ids the filter removed
     revised: bool = False  # the answer cited nothing and was written again (ADR-0021)
     uncited: bool = False  # it still cited nothing after that
+    searched_again: bool = False  # it answered with no search and was sent to search (ADR-0025)
+    wrong_language: bool = False  # still not in the question's language after the revision
 
 
 def _cites(text: str, found: set[str]) -> bool:
@@ -129,7 +159,11 @@ async def run_turn(
     allowed_chunks: frozenset[str] = frozenset(),
     text_filter: TextFilter | None = None,
     max_rounds: int = MAX_ROUNDS,
+    search_first: bool = False,
+    match_language: bool = False,
 ) -> TurnResult:
+    """`search_first` and `match_language` turn on the ADR-0025 checks. The chat endpoint sets
+    both; they are off here so that tests of the loop's other parts need no search or language."""
     text_filter = text_filter or OutputGuard(CitationFilter(), prompt.canary())
     messages: list[Message] = [
         {"role": "system", "content": system_prompt},
@@ -149,6 +183,10 @@ async def run_turn(
     revising: dict[str, int] | None = None  # where the uncited answer started, while revising
     original: str | None = None  # the uncited answer, given back if the revision fails
     revised = uncited = False
+    revise_reason = "uncited"
+    searched = False  # whether any tool ran in this turn
+    searched_again = wrong_lang = False
+    cut: dict[str, Any] | None = None  # the summary that cuts the text the visitor saw
 
     async def out(event: str, data: dict[str, Any]) -> None:
         if event == "token":
@@ -166,10 +204,9 @@ async def run_turn(
         started = time.perf_counter()
         start: dict[str, Any] = {"step_id": llm_step, "kind": "llm", "status": "start",
                                  "name": f"round {rounds}"}
-        if revising is not None:
+        if cut is not None:
             # Not a restart: no model failed. The UI cuts the text at replace_from on any step.
-            start["summary"] = {"reason": "uncited", "replace_from": revising["chars"],
-                                "citations_from": revising["citations"]}
+            start["summary"], cut = cut, None
         await emit("step", start)
         calls: list[ToolCall] = []
         round_text: list[str] = []
@@ -236,22 +273,48 @@ async def run_turn(
             break
         if not calls:
             text = "".join(round_text)
+            needs_cites = (allowed and len(text.split()) >= MIN_UNCITED_WORDS
+                           and _uncited_share(text, allowed) > MAX_UNCITED_SHARE)
+            asked = _wrong_language(user_message, text) if match_language else None
             if revision_failed:
-                uncited = True
+                uncited = "uncited" in revise_reason
+                wrong_lang = "language" in revise_reason
             elif revising is not None:
-                revised, uncited = True, _uncited_share(text, allowed) > MAX_UNCITED_SHARE
-            elif (allowed and len(text.split()) >= MIN_UNCITED_WORDS
-                  and _uncited_share(text, allowed) > MAX_UNCITED_SHARE):
-                # Take back what this round showed, and ask once for the same answer cited.
+                revised = True
+                uncited = _uncited_share(text, allowed) > MAX_UNCITED_SHARE
+                wrong_lang = match_language and _wrong_language(user_message, text) is not None
+            elif (search_first and not searched and not allowed and not searched_again
+                  and not last and text.strip()):
+                # Answered with no search, in a conversation with nothing to cite: take the
+                # answer back and offer the tools again, once (ADR-0025).
+                text_filter.rollback(state)
+                shown.update(mark)
+                del answer[len(answer) - len(round_text):]
+                searched_again = True
+                cut = {"reason": "no_search", "replace_from": mark["chars"],
+                       "citations_from": mark["citations"]}
+                messages.append({"role": "assistant", "content": text})
+                messages.append({"role": "user", "content": SEARCH_FIRST})
+                continue
+            elif needs_cites or asked:
+                # Take back what this round showed, and ask once for the same answer, cited
+                # and in the question's language. One revision covers both.
                 text_filter.rollback(state)
                 shown.update(mark)
                 del answer[len(answer) - len(round_text):]
                 revising, original = dict(mark), text
+                revise_reason = "+".join(r for r, on in (("uncited", needs_cites),
+                                                         ("language", asked)) if on)
+                cut = {"reason": revise_reason, "replace_from": mark["chars"],
+                       "citations_from": mark["citations"]}
                 messages.append({"role": "assistant", "content": text})
                 # As a user turn: Groq's docs say nothing on a system message after an
                 # assistant one, and a 400 there would fail the whole turn (bad_request is
                 # never retried on another model).
-                messages.append({"role": "user", "content": CITE_AGAIN})
+                note = [CITE_AGAIN] if needs_cites else []
+                if asked:
+                    note.append(LANGUAGE_AGAIN[asked])
+                messages.append({"role": "user", "content": " ".join(note)})
                 continue
             break
         if last:
@@ -267,6 +330,7 @@ async def run_turn(
                 for c in calls
             ],
         })
+        searched = True
         for call in calls:
             step += 1
             sid = f"s{step}"
@@ -304,6 +368,7 @@ async def run_turn(
         blocked=blocked, redacted=getattr(text_filter, "redacted", 0),
         language=getattr(text_filter, "language", None),
         revised=revised, uncited=uncited,
+        searched_again=searched_again, wrong_language=wrong_lang,
     )
 
 
