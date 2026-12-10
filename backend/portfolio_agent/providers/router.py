@@ -38,6 +38,8 @@ UNAVAILABLE_PAUSE = 10.0  # a 5xx or timeout: a short pause, not a long one
 MAX_MINUTE_WAIT = 30.0  # seconds one turn may wait for a minute limit before switching model
 # Was 10 until 2026-11-16: T1 runs 18 and 19 (d2-007) asked for 22 s and 16 s, so 120b was left
 # for a weaker model that followed an injection. Sarah chose 30 s: a slower answer, the best model.
+# ROUTER_MAX_MINUTE_WAIT sets it per deployment. The groq workflow's eval jobs set 90: no
+# visitor waits there, and an answer from a fallback measures that model, not this one.
 GROQ_BASE = "https://api.groq.com/openai/v1"
 
 
@@ -79,6 +81,7 @@ class Router:
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     closed_until: dict[str, float] = field(default_factory=dict)  # model name -> time
     open_reason: dict[str, str] = field(default_factory=dict)
+    max_minute_wait: float = MAX_MINUTE_WAIT
 
     def available(self) -> list[Model]:
         now = self.clock()
@@ -136,7 +139,8 @@ class TurnRouter:
     async def _waited_out(self, error: ProviderError) -> bool:
         """Waits when the limit clears soon enough. False means move on to the next model."""
         pause = error.retry_after
-        if error.kind != "rate_minute" or pause is None or self.waited + pause > MAX_MINUTE_WAIT:
+        limit = self.router.max_minute_wait
+        if error.kind != "rate_minute" or pause is None or self.waited + pause > limit:
             return False
         self.waited += pause
         self.waits.append({"model": self.current, "seconds": pause, "at": self._at()})
@@ -204,6 +208,7 @@ def from_env(client: httpx.AsyncClient, env: dict[str, str] | None = None) -> Ro
     names = [env.get("GROQ_MODEL") or "openai/gpt-oss-120b"]
     names += [m.strip() for m in env.get("GROQ_FALLBACK_MODELS", "").split(",") if m.strip()]
     names = list(dict.fromkeys(names))
+    wait = float(env.get("ROUTER_MAX_MINUTE_WAIT") or MAX_MINUTE_WAIT)
     return Router([
         OpenAICompatible(Endpoint(f"groq/{m}", GROQ_BASE, key, m), client) for m in names
-    ])
+    ], max_minute_wait=wait)

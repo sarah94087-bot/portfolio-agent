@@ -32,6 +32,13 @@
 #   Sarah already labeled (evals/calibration, `calibrate.py rescore`): about 4,000 tokens of the
 #   judge's quota a case, none of the generator's. Results go to groq/rejudge-<run id>.
 #
+# t1, t3 and neg run in two steps since 2026-12-10 (ADR-0026): the agent answers with the judge
+# off, the answers are pushed to the results branch at once, and only then does the judge grade
+# them (the same replay as above). A judge that runs out of time no longer loses the answers:
+# start the job again with `replay` set to that branch, the next day. The agent's fallback is
+# gpt-oss-20b only: qwen is the judge, and every token the agent spent on it came out of the
+# judge's day (T3 rep 1, 2026-12-09 and 2026-12-10: about 75,000 of 200,000).
+#
 # One at a time: the Groq quota is per model and per day, shared by both jobs.
 name: groq
 
@@ -59,7 +66,7 @@ on:
         description: "t3: the repetition, 1, 2 or 3. One a day"
         default: "1"
       replay:
-        description: "t1, with cases: judge again the answers saved on this results branch, e.g. groq/t1-47786656451; empty runs the agent"
+        description: "t1 or t3: judge again the answers saved on this results branch (groq/t1-<id> or groq/t3-rep<N>-<id>, same job); empty runs the agent"
         default: ""
       cases:
         description: "t1: only these case ids, comma-separated (e.g. d1-054,d2-017); empty runs all 23"
@@ -189,8 +196,8 @@ jobs:
   t1:
     if: inputs.job == 't1' || inputs.job == 't3' || inputs.job == 'neg'
     runs-on: ubuntu-latest
-    # Results are written only at the end, so the limit must clear the longest run: the first
-    # live run hit 90 minutes and saved nothing.
+    # The answers are pushed before the judge starts (ADR-0026), and each step has its own limit
+    # under the job's, so the push steps always have time to run.
     timeout-minutes: 180
     services:
       db:
@@ -207,6 +214,12 @@ jobs:
       DATABASE_URL: postgresql://agent:agent@localhost:5432/agent
       EVAL_DATABASE_URL: postgresql://agent:agent@localhost:5432/agent
       TIER: ${{ inputs.job == 'neg' && 'neg' || inputs.job == 't3' && 't3' || 't1' }}
+      BRANCH: ${{ inputs.replay != '' && format('groq/rejudge-{0}', github.run_id) || format('groq/{0}-{1}', inputs.job == 't3' && format('t3-rep{0}', inputs.rep) || inputs.job == 'neg' && 'neg' || 't1', github.run_id) }}
+      # ADR-0026: qwen is the judge, so the agent never falls back to it here, and it waits up
+      # to 90 s for a minute limit instead of 30 (no visitor waits, and a fallback measures
+      # another model).
+      GROQ_FALLBACK_MODELS: openai/gpt-oss-20b
+      ROUTER_MAX_MINUTE_WAIT: "90"
       EMBEDDING_MODEL_DIR: ${{ github.workspace }}/../models/multilingual-e5-small
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -235,11 +248,12 @@ jobs:
         shell: bash
         run: |
           if [ -n "$REPLAY" ]; then
-            if [ "$TIER" != "t1" ] || [ -z "$CASES" ]; then
-              echo "::error::replay is for the t1 job, with cases"; exit 1
-            fi
             if ! [[ "$REPLAY" =~ ^groq/(t1|t3-rep[123])-[0-9]+$ ]]; then
               echo "::error::replay must be a results branch like groq/t1-47786656451"; exit 1
+            fi
+            saved="${REPLAY#groq/}"; saved="${saved%%-*}"
+            if [ "$saved" != "$TIER" ]; then
+              echo "::error::replay $REPLAY holds $saved answers, and this job is $TIER"; exit 1
             fi
           fi
           if [ "$TIER" = "t3" ]; then
@@ -267,36 +281,68 @@ jobs:
           git show "FETCH_HEAD:evals/results/promptfoo-$tier-latest.json" > "$RUNNER_TEMP/saved.json"
           echo "EVAL_REPLAY=$RUNNER_TEMP/saved.json" >> "$GITHUB_ENV"
           echo "replaying the answers of $REPLAY"
+      # ADR-0026: the agent answers with the judge off (code checks only), and the answers go to
+      # the results branch before the judge starts.
       - name: T1, live
         id: t1
+        if: inputs.replay == ''
+        timeout-minutes: 60
+        working-directory: evals
+        env:
+          GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
+          FILTER: ${{ steps.pick.outputs.filter }}
+          EVAL_JUDGE: "off"
+        shell: bash
+        # A minute between cases: one heavy question nearly fills Groq's 8,000 tokens a minute, and
+        # the next one would fall back to another model and measure that one instead.
+        run: node answers/run.mjs "$TIER" --no-cache --delay 60000 ${FILTER:+--filter-pattern "$FILTER"}
+      - name: Push the answers
+        if: always() && steps.t1.outcome != 'skipped'
+        shell: bash
+        run: |
+          file="evals/results/promptfoo-$TIER-latest.json"
+          if [ ! -s "$file" ]; then echo "::error::the agent saved no answers"; exit 1; fi
+          cp "$file" "$RUNNER_TEMP/saved.json"
+          echo "EVAL_REPLAY=$RUNNER_TEMP/saved.json" >> "$GITHUB_ENV"
+          git add -f "$file"
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Live ${TIER^^} answers, before the judge, from groq workflow run ${{ github.run_id }}"
+          git push -q origin "HEAD:refs/heads/$BRANCH"
+          echo "pushed the answers to $BRANCH"
+      # The judge grades the saved answers (EVAL_REPLAY: no agent call, none of the generator's
+      # quota). Half a minute between cases keeps it under qwen's minute limit.
+      - name: Judge
+        id: judge
+        if: always() && env.EVAL_REPLAY != ''
+        timeout-minutes: 105
         working-directory: evals
         env:
           GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
           FILTER: ${{ steps.pick.outputs.filter }}
         shell: bash
-        # A minute between cases: one heavy question nearly fills Groq's 8,000 tokens a minute, and
-        # the next one would fall back to another model and measure that one instead.
-        run: node answers/run.mjs "$TIER" --no-cache --delay 60000 ${FILTER:+--filter-pattern "$FILTER"}
+        run: node answers/run.mjs "$TIER" --no-cache --delay 30000 ${FILTER:+--filter-pattern "$FILTER"}
       - name: Keep what the run saved
-        if: always() && steps.t1.outcome != 'skipped'
+        if: always() && steps.judge.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.TIER }}
           path: evals/results/promptfoo-${{ env.TIER }}-latest.json
           if-no-files-found: warn
       - name: Push the results branch
-        if: always() && steps.t1.outcome != 'skipped'
+        if: always() && steps.judge.outcome != 'skipped'
         env:
           REPLAY: ${{ inputs.replay }}
-          BRANCH: ${{ inputs.replay != '' && format('groq/rejudge-{0}', github.run_id) || format('groq/{0}{1}-{2}', env.TIER, inputs.job == 't3' && format('-rep{0}', inputs.rep) || '', github.run_id) }}
         run: |
           git add -f "evals/results/promptfoo-$TIER-latest.json" || true
           if [ -n "$REPLAY" ]; then
             msg="Judged again, the answers of $REPLAY, from groq workflow run ${{ github.run_id }}"
           else
-            msg="Live ${TIER^^}, from groq workflow run ${{ github.run_id }}"
+            msg="Live ${TIER^^}, judged, from groq workflow run ${{ github.run_id }}"
           fi
-          if git diff --cached --quiet; then echo "nothing saved"; exit 0; fi
+          if git diff --cached --quiet; then
+            echo "the judge saved nothing: judge the answers on $BRANCH again with replay"; exit 0
+          fi
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "$msg"

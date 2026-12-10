@@ -205,4 +205,29 @@ def test_the_groq_workflow_can_judge_saved_answers_again():
     pick = steps["Pick the cases"]
     assert "REPLAY" in pick["env"] and "groq/(t1|t3-rep[123])-[0-9]+" in pick["run"]
     push = steps["Push the results branch"]
-    assert "groq/rejudge-" in push["env"]["BRANCH"] and "REPLAY" in push["env"]
+    assert "groq/rejudge-" in flow["jobs"]["t1"]["env"]["BRANCH"] and "REPLAY" in push["env"]
+
+
+def test_the_answers_are_pushed_before_the_judge_and_never_judged_by_their_own_fallback():
+    """ADR-0026: T3 rep 1 lost 25 answers twice to a judge that ran out of time, and the
+    agent's fallback to qwen spent the judge's quota."""
+    import yaml
+    flow = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "workflows"
+                           / "groq.yml").read_text(encoding="utf-8"))
+    job = flow["jobs"]["t1"]
+    names = [s.get("name") for s in job["steps"]]
+    assert names.index("T1, live") < names.index("Push the answers") < names.index("Judge")
+    assert names.index("Judge") < names.index("Push the results branch")
+    steps = {s.get("name"): s for s in job["steps"]}
+    assert steps["T1, live"]["env"]["EVAL_JUDGE"] == "off"
+    assert "EVAL_REPLAY" in steps["Push the answers"]["run"]
+    assert "always()" in steps["Push the answers"]["if"]
+    assert "EVAL_JUDGE" not in steps["Judge"]["env"]
+    # each step's limit is under the job's, so the pushes after it still run
+    assert steps["T1, live"]["timeout-minutes"] + steps["Judge"]["timeout-minutes"] < \
+        job["timeout-minutes"]
+    judge = (Path(__file__).resolve().parents[1] / "answers" / "promptfooconfig.yaml").read_text(
+        encoding="utf-8")
+    judge_model = yaml.safe_load(judge)["defaultTest"]["options"]["provider"]["id"].split(":")[-1]
+    assert judge_model not in job["env"]["GROQ_FALLBACK_MODELS"]
+    assert float(job["env"]["ROUTER_MAX_MINUTE_WAIT"]) > 30

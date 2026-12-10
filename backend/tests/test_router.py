@@ -105,6 +105,15 @@ def test_a_long_minute_limit_moves_on_without_waiting():
     assert slept == []
 
 
+def test_a_longer_wait_set_for_evals_keeps_the_same_model():
+    # ROUTER_MAX_MINUTE_WAIT=90 in the groq workflow: no visitor waits, and a fallback would
+    # measure another model.
+    slept, sleep = sleeper()
+    a, b = Busy("a", MAX_MINUTE_WAIT + 1), Fake("b")
+    turn = Router([a, b], sleep=sleep, max_minute_wait=90).for_turn()
+    assert text(run(turn)) == "a" and b.calls == 0 and slept == [MAX_MINUTE_WAIT + 1]
+
+
 def test_a_minute_limit_without_retry_after_moves_on_without_waiting():
     slept, sleep = sleeper()
     a, b = Fake("a", "rate_minute"), Fake("b")
@@ -243,6 +252,9 @@ def test_from_env_follows_the_adr_order_without_duplicates():
     router = from_env(httpx.AsyncClient(), env)
     assert [m.name for m in router.models] == [
         "groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b", "groq/openai/gpt-oss-20b"]
+    assert router.max_minute_wait == MAX_MINUTE_WAIT
+    assert from_env(httpx.AsyncClient(), {**env, "ROUTER_MAX_MINUTE_WAIT": "90"}
+                    ).max_minute_wait == 90
     with pytest.raises(ValueError):
         from_env(httpx.AsyncClient(), {})
 
