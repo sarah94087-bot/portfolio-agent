@@ -116,6 +116,9 @@ class Deps:
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     table: str = "chunks"
     use_cache: bool = True  # evals turn it off: they measure a fresh answer
+    # ADR-0025: search before answering, and answer in the question's language. Off only in
+    # endpoint tests whose scripted model answers in one round without a search.
+    answer_checks: bool = True
 
 
 DEPS = Deps()
@@ -352,7 +355,7 @@ async def _answer(req: ChatRequest, deps: Deps, caller: Caller, out: _Out) -> No
                 system_prompt=prompt.system_prompt(), history=history,
                 user_message=req.message, provider=provider, registry=REGISTRY, ctx=ctx,
                 emit=out.emit, allowed_chunks=allowed,
-                search_first=True, match_language=True,  # ADR-0025
+                search_first=deps.answer_checks, match_language=deps.answer_checks,
             )
         except AllModelsFailed as e:
             return await out.error(e.code, "No model can answer right now.", True)
