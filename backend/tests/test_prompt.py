@@ -108,7 +108,25 @@ def test_v9_asks_for_the_refusal_in_the_visitors_language_and_for_no_unsourced_e
     # English refusal, and d1-033 added testing, importance and users the source never stated.
     # Both rules are described, not quoted: the model copies examples (system.v5, v6).
     text = (PROMPTS / f"{VERSION}.md").read_text(encoding="utf-8")
-    assert VERSION == "system.v9"
     assert "a request in Hebrew gets this refusal in Hebrew" in text
     assert "make it only if the source text says it" in text
     assert "extensive testing" not in text and "public-facing" not in text
+
+
+def test_v10_searches_before_it_declines_and_attributes_nothing_it_was_not_told():
+    # groq T3 rep 1 (2026-12-09), the answers that were real agent defects: d1-006, d1-016 and
+    # d1-095 declined with no search (a project question that did not say "Sarah", availability
+    # filed as personal), d1-022 put a project under the wrong employer, d1-038, d1-076 and
+    # d1-080 added an output detail or a reason the source never gave, and d1-050 answered an
+    # English question in Hebrew. The rules are described, not quoted: the model copies examples.
+    text = (PROMPTS / f"{VERSION}.md").read_text(encoding="utf-8")
+    assert VERSION == "system.v10"
+    assert "Never decline such a question without having searched" in text
+    assert "the search results decide whether it is hers" in text
+    assert "not in this section: the portfolio holds them, so search for them" in text
+    assert "Never attach a project to an employer or a role that its source does not state" in text
+    assert "or a detail of what a system returns or outputs is a claim too" in text
+    assert "when every source you cite is in the other language" in text
+    # no case wording in the prompt
+    for word in ("YOLO", "bounding", "MobileNet", "repo change"):
+        assert word not in text
