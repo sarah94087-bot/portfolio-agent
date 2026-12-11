@@ -73,12 +73,14 @@ LANGUAGE_AGAIN = {
 
 
 def _wrong_language(question: str, answer: str) -> str | None:
-    """The question's language when the answer is plainly in the other one, else None.
+    """The question's language when the answer fails the eval's language_matches, else None.
 
-    Only a clear Hebrew or English question counts, and only a clear answer in the other
-    language: a mixed one (Hebrew with English terms, or the reverse) is left alone."""
+    The same rule as evals/answers/checks.py: a Hebrew question takes a Hebrew or mixed answer
+    (Hebrew names English tools), an English one only an English answer. T3 rep 1 of 2026-12-11,
+    d1-050: a Hebrew answer quoting an English project title is "mixed", and passed the first
+    version of this check. A mixed question is left alone."""
     asked, wrote = language(question), language(answer)
-    if asked in ("he", "en") and wrote in ("he", "en") and wrote != asked:
+    if (asked == "he" and wrote == "en") or (asked == "en" and wrote in ("he", "mixed")):
         return asked
     return None
 
