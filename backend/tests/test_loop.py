@@ -440,11 +440,23 @@ def test_one_revision_asks_for_citations_and_language_together():
     assert len(provider.calls) == 3
 
 
-def test_a_mixed_answer_or_a_mixed_question_is_left_alone():
+def test_a_mixed_answer_to_a_hebrew_question_or_a_mixed_question_is_left_alone():
     mixed = "היא השתמשה ב-RAG עם pgvector ו-Postgres [[rec#rag]]."
-    provider = Scripted([call(1, "rag"), Finish("m")], [TextDelta(mixed), Finish("m")])
-    result, _ = run_checked(provider, "What did she build with RAG?")
-    assert not result.revised and not provider.rounds
+    for question in ("מה היא בנתה עם RAG?", "מה היא בנתה with RAG?"):
+        provider = Scripted([call(1, "rag"), Finish("m")], [TextDelta(mixed), Finish("m")])
+        result, _ = run_checked(provider, question)
+        assert not result.revised and not provider.rounds
+
+
+def test_a_hebrew_answer_with_an_english_title_to_an_english_question_is_rewritten():
+    # T3 rep 1 of 2026-12-11, d1-050: "mixed", not "he", so the first check let it through.
+    he = ("הפרויקט “Plant species and health classification with YOLO and CLIP” מציין "
+          "שהיא השתמשה ב-YOLO, אך אין מידע על הגרסה [[rec#yolo]].")
+    provider = Scripted([call(1, "yolo"), Finish("m")], [TextDelta(he), Finish("m")],
+                        [TextDelta("It does not name the version [[rec#yolo]]."), Finish("m")])
+    result, _ = run_checked(provider, "Which YOLO version did she pick for detecting plants?")
+    assert result.revised and not result.wrong_language
+    assert "in English" in provider.calls[2]["messages"][-1]["content"]
 
 
 def test_an_answer_still_in_the_wrong_language_is_kept_and_flagged():
