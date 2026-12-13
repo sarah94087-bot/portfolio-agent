@@ -427,8 +427,8 @@ def test_later_searches_and_a_question_the_model_kept_run_once(monkeypatch):
 
 
 def test_fuse_keeps_each_chunk_once_in_reciprocal_rank_order():
-    a = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.9, "rrf": 0.2}) for c in "xyz"]
-    b = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.1, "rrf": 0.1}) for c in "wzx"]
+    a = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.9, "rrf": 0.2}) for c in ("k1", "k2", "k3")]
+    b = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.1, "rrf": 0.1}) for c in ("k4", "k3", "k1")]
     fused = portfolio._fuse(a, b)
-    assert [h.id for h in fused] == ["x#all", "z#all", "w#all", "y#all"]
+    assert [h.id for h in fused] == ["k1#all", "k3#all", "k4#all", "k2#all"]
     assert fused[0].scores["vector"] == 0.9  # the model's query keeps its scores
