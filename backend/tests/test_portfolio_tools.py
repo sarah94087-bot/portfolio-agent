@@ -388,3 +388,47 @@ def test_only_the_first_search_of_a_turn_is_reranked(monkeypatch):
     assert ranker.got is None
     assert second.trace_view["method"] == "R3"
     assert second.trace_view["rerank"]["fallback"] == "later_search"
+
+
+def by_query(monkeypatch, question, query="Ainsof availability"):
+    """search_portfolio where the model's query and the visitor's question find different chunks."""
+    calls = []
+
+    def search(conn, q, vector, k, table, timings, wanted=None):
+        calls.append(q)
+        found = {"Ainsof availability": ["ainsof#all", "pwa#all"],
+                 "מתי היא פנויה להתחיל?": ["preferences#all", "ainsof#all"]}.get(q, ["other#all"])
+        return [Hit(cid, cid.split("#")[0], ("all",), "text", {"vector": 0.5, "rrf": 0.1})
+                for cid in found]
+
+    monkeypatch.setattr(portfolio.hybrid, "search", search)
+    records = {r: Record(r, "project", r) for r in ("ainsof", "pwa", "preferences", "other")}
+    ctx = PortfolioContext(None, records, ("Sarah",), embedder=Embedder(), question=question)
+    first = portfolio.search_portfolio(portfolio.SearchArgs(query=query), ctx)
+    second = portfolio.search_portfolio(portfolio.SearchArgs(query=query), ctx)
+    return calls, first.trace_view, second.trace_view
+
+
+def test_the_first_search_runs_on_the_visitors_question_too(monkeypatch):
+    # T3 rep 1 of 2026-12-12, d1-016: on the model's words only, preferences#all never came.
+    calls, first, _ = by_query(monkeypatch, "מתי היא פנויה להתחיל?")
+    assert calls[:2] == ["Ainsof availability", "מתי היא פנויה להתחיל?"]
+    assert first["question_used"] == "מתי היא פנויה להתחיל?"
+    chunks = [c["chunk_id"] for c in first["candidates"]]
+    assert chunks[0] == "ainsof#all" and "preferences#all" in chunks  # in both lists, then each
+    assert "question" in first["latency_ms"]
+
+
+def test_later_searches_and_a_question_the_model_kept_run_once(monkeypatch):
+    calls, _, second = by_query(monkeypatch, "מתי היא פנויה להתחיל?")
+    assert len(calls) == 3 and second["question_used"] is None  # the follow-up is the model's
+    calls, first, _ = by_query(monkeypatch, "ainsof AVAILABILITY ", query="Ainsof availability")
+    assert len(calls) == 2 and first["question_used"] is None
+
+
+def test_fuse_keeps_each_chunk_once_in_reciprocal_rank_order():
+    a = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.9, "rrf": 0.2}) for c in "xyz"]
+    b = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.1, "rrf": 0.1}) for c in "wzx"]
+    fused = portfolio._fuse(a, b)
+    assert [h.id for h in fused] == ["x#all", "z#all", "w#all", "y#all"]
+    assert fused[0].scores["vector"] == 0.9  # the model's query keeps its scores

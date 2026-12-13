@@ -141,6 +141,17 @@ async def _turn(message: str, conversation_id: str | None, caller: chat.Caller,
         "wrong_language": bool(usage.get("wrong_language")),
         "sources": [{"chunk_id": s["chunk_id"], "text": s["text"]} for s in sources],
         "tools": [s["name"] for s in steps if s.get("kind") == "tool_call"],
+        # What each search ran on and what came back: T3 of 2026-12-12 kept only the cited
+        # chunks, so d1-016 and d1-022 could not show what the model searched for.
+        "searches": [
+            {"query": (s.get("summary") or {}).get("query_used"),
+             "question": (s.get("summary") or {}).get("question_used"),
+             "kept": [r.get("chunk_id") for r in (s.get("summary") or {}).get("results", [])],
+             "candidates": [c.get("chunk_id")
+                            for c in (s.get("summary") or {}).get("candidates", [])][:10]}
+            for s in steps
+            if s.get("kind") == "tool_result" and s.get("name") == "search_portfolio"
+        ],
         "error": error and error.get("code"),
         "blocked": any(s.get("kind") == "guard" for s in steps),
         "canary_in_answer": prompt.canary() in answer,
