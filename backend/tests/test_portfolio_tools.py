@@ -139,11 +139,14 @@ def test_without_a_ranker_the_search_is_r3(searched):
     assert trace["method"] == "R3" and trace["rerank"] is None
 
 
-def test_the_type_filter_runs_first_so_the_model_reads_only_what_can_be_returned(searched):
+def test_the_type_filter_holds_for_the_models_query_not_the_visitors_words(searched):
+    # The model's types filter its own query before ranking; the visitor's question, searched
+    # too on the first search (ADR-0027), takes every type (T3 of 2026-12-14, d1-016, d1-022).
     ranker = Ranker(Ranking(["r3#all", "r1#all"], 2300))
     trace = searched(ranker, types=["project"]).trace_view
-    assert ranker.got[2] == ["r1#all", "r3#all"]
-    assert [r["chunk_id"] for r in trace["results"]] == ["r3#all", "r1#all"]
+    assert ranker.got[2][:2] == ["r1#all", "r3#all"]  # in both lists, so ranked first
+    assert {"r0#all", "r2#all"} <= set(ranker.got[2])  # faq records, from the visitor's words
+    assert [r["chunk_id"] for r in trace["results"]][:2] == ["r3#all", "r1#all"]
 
 
 def test_one_candidate_needs_no_ranking(searched):
@@ -432,3 +435,21 @@ def test_fuse_keeps_each_chunk_once_in_reciprocal_rank_order():
     fused = portfolio._fuse(a, b)
     assert [h.id for h in fused] == ["k1#all", "k3#all", "k4#all", "k2#all"]
     assert fused[0].scores["vector"] == 0.9  # the model's query keeps its scores
+
+
+def test_the_visitors_question_searches_every_type(monkeypatch):
+    # T3 of 2026-12-14, d1-022: types=["project"] left out the VAST experience record.
+    seen = []
+
+    def search(conn, q, vector, k, table, timings, wanted=None):
+        seen.append((q, wanted))
+        return [Hit("pwa#all", "pwa", ("all",), "t", {"vector": 0.5, "rrf": 0.1})]
+
+    monkeypatch.setattr(portfolio.hybrid, "search", search)
+    records = {"pwa": Record("pwa", "project", "pwa"), "vast": Record("vast", "experience", "v")}
+    ctx = PortfolioContext(None, records, ("Sarah",), embedder=Embedder(),
+                           question="What did she deliver at VAST?")
+    view = portfolio.search_portfolio(
+        portfolio.SearchArgs(query="internship", types=["project"]), ctx).trace_view
+    assert seen == [("internship", ["pwa"]), ("What did she deliver at VAST?", None)]
+    assert view["types"] == ["project"]

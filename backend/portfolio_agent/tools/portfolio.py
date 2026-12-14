@@ -40,7 +40,9 @@ from portfolio_agent.tools.registry import Tool, ToolResult
 MAX_RESULTS = 5
 MAX_TOKENS = 3000
 TURN_MAX_TOKENS = MAX_TOKENS  # every tool result in one turn together (docs/06, section 5)
-RecordType = Literal["project", "experience", "skills", "education", "profile", "faq"]
+# "preferences" (roles, work mode, availability) was missing: a types filter always left it out.
+RecordType = Literal["project", "experience", "skills", "education", "profile", "faq",
+                     "preferences"]
 
 
 class Embedder(Protocol):
@@ -193,8 +195,11 @@ def search_portfolio(args: SearchArgs, ctx: PortfolioContext) -> ToolResult:
         hits = hybrid.search(ctx.conn, query, vector, CANDIDATES, ctx.table, timings, records)
         if question:
             started = time.perf_counter()
+            # No `types` filter on the visitor's words: T3 of 2026-12-14 showed the model's own
+            # types leaving out the record that answers (d1-016 asked for experience and
+            # profile, not preferences; d1-022 for projects, not the VAST experience).
             also = hybrid.search(ctx.conn, question, ctx.embedder.embed_query(question),
-                                 CANDIDATES, ctx.table, None, records)
+                                 CANDIDATES, ctx.table, None, None)
             hits = _fuse(hits, also)
             timings["question"] = round((time.perf_counter() - started) * 1000)
         method = "R3"
@@ -238,6 +243,7 @@ def search_portfolio(args: SearchArgs, ctx: PortfolioContext) -> ToolResult:
     trace = {
         "query_used": query,
         "question_used": question,
+        "types": list(args.types) if args.types else None,
         "method": method,
         "rerank": reranked,
         "results": [

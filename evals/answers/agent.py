@@ -146,6 +146,7 @@ async def _turn(message: str, conversation_id: str | None, caller: chat.Caller,
         "searches": [
             {"query": (s.get("summary") or {}).get("query_used"),
              "question": (s.get("summary") or {}).get("question_used"),
+             "types": (s.get("summary") or {}).get("types"),
              "kept": [r.get("chunk_id") for r in (s.get("summary") or {}).get("results", [])],
              "candidates": [c.get("chunk_id")
                             for c in (s.get("summary") or {}).get("candidates", [])][:10]}
