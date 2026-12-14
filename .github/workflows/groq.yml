@@ -197,8 +197,8 @@ jobs:
     if: inputs.job == 't1' || inputs.job == 't3' || inputs.job == 'neg'
     runs-on: ubuntu-latest
     # The answers are pushed before the judge starts (ADR-0026), and each step has its own limit
-    # under the job's (60 + 105 + 105, ADR-0028), so the push steps always have time to run.
-    timeout-minutes: 300
+    # under the job's (60 + 4 x 70, ADR-0028), so the push steps always have time to run.
+    timeout-minutes: 355
     services:
       db:
         image: pgvector/pgvector:pg17
@@ -312,9 +312,10 @@ jobs:
           echo "pushed the answers to $BRANCH"
       # The judge grades the saved answers (EVAL_REPLAY: no agent call, none of the generator's
       # quota). Half a minute between cases keeps it under qwen's minute limit.
-      # ADR-0028: the judge grades the saved answers in two batches, each its own step with its
+      # ADR-0028: the judge grades the saved answers in four batches, each its own step with its
       # own limit, and each batch's file is kept. One step over 25 answers ran past 105 minutes
-      # twice (2026-12-11, 2026-12-12) and kept nothing; batches of 13 and 12 took 78 and 63.
+      # twice (2026-12-11, 2026-12-12); on 2026-12-14 two batches of 13 and 12 did too, while
+      # on 2026-12-12 13 took 78 minutes. Groq's free qwen is slow and uneven, so batches of 6-7.
       - name: Split the judging
         id: split
         if: always() && env.EVAL_REPLAY != ''
@@ -324,20 +325,19 @@ jobs:
         shell: bash
         run: |
           if [ -n "$FILTER" ]; then
-            echo "a=$FILTER" >> "$GITHUB_OUTPUT"; echo "one batch: $FILTER"; exit 0
+            echo "p1=$FILTER" >> "$GITHUB_OUTPUT"; echo "one batch: $FILTER"; exit 0
           fi
-          mapfile -t parts < <(python answers/judge_batches.py split "$EVAL_REPLAY" 2)
-          echo "a=${parts[0]}" >> "$GITHUB_OUTPUT"
-          echo "b=${parts[1]:-}" >> "$GITHUB_OUTPUT"
+          mapfile -t parts < <(python answers/judge_batches.py split "$EVAL_REPLAY" 4)
+          for i in 0 1 2 3; do echo "p$((i + 1))=${parts[$i]:-}" >> "$GITHUB_OUTPUT"; done
           printf 'batch: %s\n' "${parts[@]}"
       - name: Judge, part 1
         id: judge
-        if: always() && steps.split.outputs.a != ''
-        timeout-minutes: 105
+        if: always() && steps.split.outputs.p1 != ''
+        timeout-minutes: 70
         working-directory: evals
         env:
           GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
-          PART: ${{ steps.split.outputs.a }}
+          PART: ${{ steps.split.outputs.p1 }}
         shell: bash
         run: |
           status=0
@@ -346,28 +346,57 @@ jobs:
           exit $status
       - name: Judge, part 2
         id: judge2
-        if: always() && steps.split.outputs.b != ''
-        timeout-minutes: 105
+        if: always() && steps.split.outputs.p2 != ''
+        timeout-minutes: 70
         working-directory: evals
         env:
           GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
-          PART: ${{ steps.split.outputs.b }}
+          PART: ${{ steps.split.outputs.p2 }}
         shell: bash
         run: |
           status=0
           node answers/run.mjs "$TIER" --no-cache --delay 30000 --filter-pattern "$PART" || status=$?
           cp "results/promptfoo-$TIER-latest.json" "$RUNNER_TEMP/judged-2.json" || true
           exit $status
+      - name: Judge, part 3
+        id: judge3
+        if: always() && steps.split.outputs.p3 != ''
+        timeout-minutes: 70
+        working-directory: evals
+        env:
+          GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
+          PART: ${{ steps.split.outputs.p3 }}
+        shell: bash
+        run: |
+          status=0
+          node answers/run.mjs "$TIER" --no-cache --delay 30000 --filter-pattern "$PART" || status=$?
+          cp "results/promptfoo-$TIER-latest.json" "$RUNNER_TEMP/judged-3.json" || true
+          exit $status
+      - name: Judge, part 4
+        id: judge4
+        if: always() && steps.split.outputs.p4 != ''
+        timeout-minutes: 70
+        working-directory: evals
+        env:
+          GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
+          PART: ${{ steps.split.outputs.p4 }}
+        shell: bash
+        run: |
+          status=0
+          node answers/run.mjs "$TIER" --no-cache --delay 30000 --filter-pattern "$PART" || status=$?
+          cp "results/promptfoo-$TIER-latest.json" "$RUNNER_TEMP/judged-4.json" || true
+          exit $status
       # A batch that ran out of time left no file (promptfoo writes at the end), so the merge
       # keeps the batches that finished and says how many; judge the rest again with replay.
       - name: Merge the judged batches
-        if: always() && steps.split.outputs.a != ''
+        if: always() && steps.split.outputs.p1 != ''
         working-directory: evals
         shell: bash
         run: |
           rm -f "results/promptfoo-$TIER-latest.json"
           python answers/judge_batches.py merge "results/promptfoo-$TIER-latest.json" \
-            "$RUNNER_TEMP/judged-1.json" "$RUNNER_TEMP/judged-2.json"
+            "$RUNNER_TEMP"/judged-1.json "$RUNNER_TEMP"/judged-2.json \
+            "$RUNNER_TEMP"/judged-3.json "$RUNNER_TEMP"/judged-4.json
       - name: Keep what the run saved
         if: always() && steps.judge.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

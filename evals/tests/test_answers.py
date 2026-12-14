@@ -217,13 +217,14 @@ def test_the_answers_are_pushed_before_the_judge_and_never_judged_by_their_own_f
     job = flow["jobs"]["t1"]
     names = [s.get("name") for s in job["steps"]]
     order = ["T1, live", "Push the answers", "Split the judging", "Judge, part 1",
-             "Judge, part 2", "Merge the judged batches", "Push the results branch"]
+             "Judge, part 2", "Judge, part 3", "Judge, part 4", "Merge the judged batches",
+             "Push the results branch"]
     assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
     steps = {s.get("name"): s for s in job["steps"]}
     assert steps["T1, live"]["env"]["EVAL_JUDGE"] == "off"
     assert "EVAL_REPLAY" in steps["Push the answers"]["run"]
     assert "always()" in steps["Push the answers"]["if"]
-    judges = [steps["Judge, part 1"], steps["Judge, part 2"]]
+    judges = [steps[f"Judge, part {i}"] for i in range(1, 5)]
     assert all("EVAL_JUDGE" not in j["env"] and "always()" in j["if"] for j in judges)
     # ADR-0028: each batch keeps its own file, and the merge takes what finished
     assert all(f"judged-{i}.json" in j["run"] for i, j in enumerate(judges, start=1))
