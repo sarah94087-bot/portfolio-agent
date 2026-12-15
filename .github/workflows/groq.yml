@@ -71,6 +71,10 @@ on:
       cases:
         description: "t1: only these case ids, comma-separated (e.g. d1-054,d2-017); empty runs all 23"
         default: ""
+      debug:
+        description: "t1, t3 or neg: the judge steps log every request (LOG_LEVEL=debug), to see where a judge stalls; use with cases"
+        type: boolean
+        default: false
 
 concurrency:
   group: groq
@@ -338,6 +342,8 @@ jobs:
         env:
           GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
           PART: ${{ steps.split.outputs.p1 }}
+          # 2026-12-14 and 2026-12-15: every judge batch ran its full limit in silence, no 429
+          LOG_LEVEL: ${{ inputs.debug && 'debug' || 'info' }}
         shell: bash
         run: |
           status=0
@@ -352,6 +358,8 @@ jobs:
         env:
           GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
           PART: ${{ steps.split.outputs.p2 }}
+          # 2026-12-14 and 2026-12-15: every judge batch ran its full limit in silence, no 429
+          LOG_LEVEL: ${{ inputs.debug && 'debug' || 'info' }}
         shell: bash
         run: |
           status=0
@@ -366,6 +374,8 @@ jobs:
         env:
           GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
           PART: ${{ steps.split.outputs.p3 }}
+          # 2026-12-14 and 2026-12-15: every judge batch ran its full limit in silence, no 429
+          LOG_LEVEL: ${{ inputs.debug && 'debug' || 'info' }}
         shell: bash
         run: |
           status=0
@@ -380,6 +390,8 @@ jobs:
         env:
           GROQ_API_KEY_EVALS: ${{ secrets.GROQ_API_KEY_EVALS }}
           PART: ${{ steps.split.outputs.p4 }}
+          # 2026-12-14 and 2026-12-15: every judge batch ran its full limit in silence, no 429
+          LOG_LEVEL: ${{ inputs.debug && 'debug' || 'info' }}
         shell: bash
         run: |
           status=0
