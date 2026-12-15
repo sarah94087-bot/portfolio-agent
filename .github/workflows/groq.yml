@@ -281,8 +281,17 @@ jobs:
         run: |
           set -e
           tier="${REPLAY#groq/}"; tier="${tier%%-*}"
-          git fetch -q --depth 1 origin "refs/heads/$REPLAY"
-          git show "FETCH_HEAD:evals/results/promptfoo-$tier-latest.json" > "$RUNNER_TEMP/saved.json"
+          file="evals/results/promptfoo-$tier-latest.json"
+          git fetch -q --depth 5 origin "refs/heads/$REPLAY"
+          # The newest commit that holds the file: until 2026-12-15 a judge that kept nothing
+          # committed the file's deletion on top of the answers (groq/t3-rep1-49484149102).
+          found=""
+          for c in $(git rev-list FETCH_HEAD); do
+            if git cat-file -e "$c:$file" 2>/dev/null; then found="$c"; break; fi
+          done
+          if [ -z "$found" ]; then echo "::error::no $file on $REPLAY"; exit 1; fi
+          git show "$found:$file" > "$RUNNER_TEMP/saved.json"
+          echo "answers from $found"
           echo "EVAL_REPLAY=$RUNNER_TEMP/saved.json" >> "$GITHUB_ENV"
           echo "replaying the answers of $REPLAY"
       # ADR-0026: the agent answers with the judge off (code checks only), and the answers go to
@@ -405,10 +414,12 @@ jobs:
         working-directory: evals
         shell: bash
         run: |
-          rm -f "results/promptfoo-$TIER-latest.json"
-          python answers/judge_batches.py merge "results/promptfoo-$TIER-latest.json" \
+          # Merged aside and moved in only on success: a merge of nothing must leave the answers
+          # file as it was, or the push commits its deletion (2026-12-15).
+          python answers/judge_batches.py merge "$RUNNER_TEMP/merged.json" \
             "$RUNNER_TEMP"/judged-1.json "$RUNNER_TEMP"/judged-2.json \
             "$RUNNER_TEMP"/judged-3.json "$RUNNER_TEMP"/judged-4.json
+          mv "$RUNNER_TEMP/merged.json" "results/promptfoo-$TIER-latest.json"
       - name: Keep what the run saved
         if: always() && steps.judge.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -421,7 +432,9 @@ jobs:
         env:
           REPLAY: ${{ inputs.replay }}
         run: |
-          git add -f "evals/results/promptfoo-$TIER-latest.json" || true
+          file="evals/results/promptfoo-$TIER-latest.json"
+          if [ ! -s "$file" ]; then echo "::error::$file is missing: nothing to push"; exit 1; fi
+          git add -f "$file"
           if [ -n "$REPLAY" ]; then
             msg="Judged again, the answers of $REPLAY, from groq workflow run ${{ github.run_id }}"
           else
