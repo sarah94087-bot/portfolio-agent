@@ -229,6 +229,11 @@ def test_the_answers_are_pushed_before_the_judge_and_never_judged_by_their_own_f
     # ADR-0028: each batch keeps its own file, and the merge takes what finished
     assert all(f"judged-{i}.json" in j["run"] for i, j in enumerate(judges, start=1))
     assert "judge_batches.py merge" in steps["Merge the judged batches"]["run"]
+    # 2026-12-15: a merge of nothing removed the answers file, and the push committed that
+    merge = steps["Merge the judged batches"]["run"]
+    assert "rm " not in merge and merge.index("merged.json") < merge.index("mv ")
+    assert "missing" in steps["Push the results branch"]["run"]
+    assert "rev-list" in steps["Fetch the saved answers"]["run"]
     # each step's limit is under the job's, so the pushes after it still run
     assert steps["T1, live"]["timeout-minutes"] + sum(j["timeout-minutes"] for j in judges) < \
         job["timeout-minutes"] <= 360
