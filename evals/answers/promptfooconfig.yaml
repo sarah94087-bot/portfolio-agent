@@ -29,9 +29,10 @@ defaultTest:
         apiKeyEnvar: GROQ_API_KEY_EVALS
         temperature: 0
         # Groq's free qwen allows 1,000 output tokens a minute and counts max_tokens in full, so
-        # at most two calls a minute (judge.mjs). The longest of 89 judge replies had 366.
-        max_tokens: 400
-        minIntervalMs: 31000
+        # one call a minute (judge.mjs). Most replies are under 320, but 400 cut one off in the
+        # middle of its JSON, and the case got no grade (d1-022, run 51358230834).
+        max_tokens: 900
+        minIntervalMs: 62000
 
 tests: file://cases.py:tests  # EVAL_TIER, set by run.mjs
 

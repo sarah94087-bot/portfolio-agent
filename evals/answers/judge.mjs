@@ -2,7 +2,7 @@
 //
 // Groq's free tier gives qwen 1,000 output tokens a minute and counts a request by the output it
 // may produce, not by what it does (run 49544262658: "Limit 1000, Requested 1018"). With
-// max_tokens 400 two calls fit in a minute and three do not, and a case has up to six rubrics.
+// max_tokens 900 one call fits in a minute, and a case has up to six rubrics.
 // Promptfoo's --delay only pauses between cases, so the pause between calls is here.
 //
 // `config` is the client's config, plus:
