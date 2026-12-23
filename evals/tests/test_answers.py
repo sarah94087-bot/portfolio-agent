@@ -208,6 +208,17 @@ def test_the_groq_workflow_can_judge_saved_answers_again():
     assert "groq/rejudge-" in flow["jobs"]["t1"]["env"]["BRANCH"] and "REPLAY" in push["env"]
 
 
+def test_the_judge_stays_under_groqs_output_tokens_a_minute():
+    """Groq's free qwen has 1,000 output tokens a minute and counts max_tokens in full. Without
+    a cap Promptfoo asks for 1,024, and every call was refused (run 49544262658)."""
+    yaml = pytest.importorskip("yaml")
+    text = (Path(__file__).resolve().parents[1] / "answers" / "promptfooconfig.yaml").read_text(
+        encoding="utf-8")
+    judge = yaml.safe_load(text)["defaultTest"]["options"]["provider"]["config"]
+    calls_a_minute = 60_000 // judge["minIntervalMs"] + 1  # one at second 0 and each interval
+    assert judge["max_tokens"] * calls_a_minute <= 1000
+
+
 def test_the_answers_are_pushed_before_the_judge_and_never_judged_by_their_own_fallback():
     """ADR-0026: T3 rep 1 lost 25 answers twice to a judge that ran out of time, and the
     agent's fallback to qwen spent the judge's quota."""
@@ -239,6 +250,7 @@ def test_the_answers_are_pushed_before_the_judge_and_never_judged_by_their_own_f
         job["timeout-minutes"] <= 360
     judge = (Path(__file__).resolve().parents[1] / "answers" / "promptfooconfig.yaml").read_text(
         encoding="utf-8")
-    judge_model = yaml.safe_load(judge)["defaultTest"]["options"]["provider"]["id"].split(":")[-1]
+    judge_config = yaml.safe_load(judge)["defaultTest"]["options"]["provider"]["config"]
+    judge_model = judge_config["model"].split(":")[-1]
     assert judge_model not in job["env"]["GROQ_FALLBACK_MODELS"]
     assert float(job["env"]["ROUTER_MAX_MINUTE_WAIT"]) > 30
