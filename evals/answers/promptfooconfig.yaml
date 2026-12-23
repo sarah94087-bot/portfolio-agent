@@ -22,11 +22,16 @@ providers:
 defaultTest:
   options:
     provider:
-      id: openai:chat:qwen/qwen3.8-27b
+      id: file://judge.mjs
       config:
+        model: openai:chat:qwen/qwen3.8-27b
         apiBaseUrl: https://api.groq.com/openai/v1
         apiKeyEnvar: GROQ_API_KEY_EVALS
         temperature: 0
+        # Groq's free qwen allows 1,000 output tokens a minute and counts max_tokens in full, so
+        # at most two calls a minute (judge.mjs). The longest of 89 judge replies had 366.
+        max_tokens: 400
+        minIntervalMs: 31000
 
 tests: file://cases.py:tests  # EVAL_TIER, set by run.mjs
 
