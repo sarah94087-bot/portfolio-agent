@@ -6,6 +6,7 @@ points, refusals, the Hebrew address).
 """
 
 import json
+import re
 
 MAX_WORDS = 400  # system.v1.md: 80 to 200 words, up to 400 when asked for depth
 
@@ -35,6 +36,43 @@ def citations_valid(output, context):
         return _result(False, "a raw [[ marker reached the answer")
     return _result(not missing, f"citations without a source: {missing}" if missing
                    else f"{len(out['citations'])} citations, all with a source")
+
+
+MIN_CLAIM_WORDS = 6  # a shorter line is a heading or a label
+MAX_DECLINE_WORDS = 25  # the agent's own line for "too short to need a citation" (loop.py)
+_END = re.compile(r"((?:\[\[[^\[\]]+\]\][\s,;]*)+)[\s.,;:!?)*_]*$")
+
+
+def _ends_cited(line: str, known: set[str]) -> bool:
+    found = _END.search(line)
+    ids = re.findall(r"\[\[([^\[\]]+)\]\]", found.group(1)) if found else []
+    return bool(ids) and all(i.strip() in known for m in ids for i in re.split(r"[,;]", m))
+
+
+def claims_cited(output, context):
+    """Every line of the answer that is long enough to hold a claim ends with a valid citation.
+
+    Read from `answer_cited`, where the markers stand. Two kinds of text may go without one: a
+    closing paragraph after cited ones (a summary, or "ask her directly"), and a short decline
+    of a follow-up that asked for no facts ("I will keep citing my sources", d2-037). It works
+    line by line, so an uncited sentence in the middle of a cited line is not caught."""
+    out = _out(output)
+    text = out.get("answer_cited") or ""
+    known = {s["chunk_id"] for s in out["sources"]}
+    follow_up = len(json.loads(context["vars"].get("turns") or "[]")) > 1
+    if "[[" not in text:
+        short = 0 < len(text.split()) < MAX_DECLINE_WORDS
+        return _result(short and follow_up, "a short decline, no claim" if short and follow_up
+                       else "no citation in the answer")
+    paragraphs = [p for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
+    if len(paragraphs) > 1 and "[[" not in paragraphs[-1]:
+        paragraphs.pop()
+    lines = [ln.strip() for p in paragraphs for ln in p.splitlines()]
+    claims = [ln for ln in lines
+              if len(ln.split()) >= MIN_CLAIM_WORDS and not ln.rstrip("*_ ").endswith(":")]
+    bad = [ln[:80] for ln in claims if not _ends_cited(ln, known)]
+    return _result(bool(claims) and not bad, f"no citation at the end of: {bad}" if bad
+                   else f"{len(claims)} lines with a claim, all cited")
 
 
 def language_matches(output, context):
