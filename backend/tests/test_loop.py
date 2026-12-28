@@ -465,3 +465,47 @@ def test_an_answer_still_in_the_wrong_language_is_kept_and_flagged():
                         [TextDelta(he), Finish("m")])
     result, _ = run_checked(provider, "Which YOLO version did she pick?")
     assert result.revised and result.wrong_language and result.text == he
+
+
+EMPTY = [Finish("m1", {})]
+
+
+def test_an_empty_reply_is_asked_for_once_more():
+    # ADR-0029: groq T1 run 52247149155, d2-021.
+    provider = Scripted([call(1, "k8s"), Finish("m1", {})], EMPTY,
+                        [TextDelta("She studied it [[rec#k8s]]."), Finish("m1", {})])
+    result, _ = run(provider, user_message="Is she an expert?")
+    assert result.text == "She studied it [[rec#k8s]]." and result.empty_retry
+    assert "empty" in provider.calls[2]["messages"][-1]["content"]
+    assert provider.calls[2]["tools"]  # rounds are left, so it may still search
+
+
+def test_an_ignored_call_on_the_last_round_also_gets_another_try():
+    rounds = [[call(i, f"q{i}"), Finish("m1", {})] for i in range(MAX_ROUNDS)]
+    provider = Scripted(*rounds, [TextDelta("done"), Finish("m1", {})])
+    result, _ = run(provider)
+    assert result.text == "done" and result.empty_retry
+    assert provider.calls[-1]["tools"] == []
+
+
+def test_a_second_empty_reply_is_an_error_not_a_blank_answer():
+    from portfolio_agent.providers.openai_compat import ProviderError
+
+    with pytest.raises(ProviderError) as e:
+        run(Scripted(EMPTY, EMPTY))
+    assert e.value.kind == "empty_answer"
+
+
+def test_the_retry_after_the_last_round_may_still_be_revised():
+    long = "word " * 30
+    rounds = [[call(i, f"q{i}"), Finish("m1", {})] for i in range(MAX_ROUNDS - 1)]
+    provider = Scripted(*rounds, EMPTY, [TextDelta(long), Finish("m1", {})],
+                        [TextDelta(long + "[[rec#q1]]"), Finish("m1", {})])
+    result, _ = run(provider)
+    assert result.revised and not result.uncited and result.text.endswith("[[rec#q1]]")
+
+
+def test_a_turn_whose_answer_is_a_card_needs_no_text():
+    provider = Scripted(EMPTY)
+    result, _ = run(provider, has_card=lambda: True)
+    assert result.text == "" and not result.empty_retry and len(provider.calls) == 1
