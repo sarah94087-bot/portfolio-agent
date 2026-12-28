@@ -40,7 +40,9 @@ from portfolio_agent.tools.registry import Tool, ToolResult
 MAX_RESULTS = 5
 MAX_TOKENS = 3000
 TURN_MAX_TOKENS = MAX_TOKENS  # every tool result in one turn together (docs/06, section 5)
-RecordType = Literal["project", "experience", "skills", "education", "profile", "faq"]
+# "preferences" (roles, work mode, availability) was missing: a types filter always left it out.
+RecordType = Literal["project", "experience", "skills", "education", "profile", "faq",
+                     "preferences"]
 
 
 class Embedder(Protocol):
@@ -141,6 +143,35 @@ def _within_budget(hits: Sequence[Hit], budget: int = MAX_TOKENS,
     return kept
 
 
+def _question_to_add(query: str, ctx: PortfolioContext) -> str | None:
+    """The visitor's own question, when the first search of a turn should run on it too.
+
+    T3 rep 1 of 2026-12-12: on the visitor's words the right chunk ranks first (d1-016
+    preferences#all, d1-022 vast-data-bootcamp#all, abstain run of 2026-11-12), but the model
+    searched with words of its own and got Ainsof's chunks instead. The first search runs on
+    both and fuses them, as the two sides of R3 are fused. Later searches are the model's own
+    follow-ups, and stay as asked.
+    """
+    if ctx.searches or not ctx.question:
+        return None
+    question = strip_names(ctx.question, name_pattern(ctx.names)).strip()[:200]
+    if not question or question.casefold() == query.strip().casefold():
+        return None
+    return question
+
+
+def _fuse(first: Sequence[Hit], second: Sequence[Hit]) -> list[Hit]:
+    """Both candidate lists by reciprocal rank, best first, CANDIDATES of them.
+
+    Each hit keeps the scores of the list it came from (the model's query first); "rrf" becomes
+    the fused score, so the trace shows the order that went to the ranker.
+    """
+    fused = hybrid.rrf([[h.id for h in first], [h.id for h in second]])[:CANDIDATES]
+    by_id = {h.id: h for h in second} | {h.id: h for h in first}
+    return [Hit(cid, by_id[cid].record_id, by_id[cid].sections, by_id[cid].text,
+                {**by_id[cid].scores, "rrf": score}) for cid, score in fused]
+
+
 class SearchArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=1, max_length=200)
@@ -156,11 +187,21 @@ def search_portfolio(args: SearchArgs, ctx: PortfolioContext) -> ToolResult:
     if args.types:
         wanted = set(args.types)
         records = [r.id for r in ctx.records.values() if r.type in wanted]
+    question = _question_to_add(query, ctx)
     if ctx.embedder is not None:
         started = time.perf_counter()
         vector = ctx.embedder.embed_query(query)
         timings["embed"] = round((time.perf_counter() - started) * 1000)
         hits = hybrid.search(ctx.conn, query, vector, CANDIDATES, ctx.table, timings, records)
+        if question:
+            started = time.perf_counter()
+            # No `types` filter on the visitor's words: T3 of 2026-12-14 showed the model's own
+            # types leaving out the record that answers (d1-016 asked for experience and
+            # profile, not preferences; d1-022 for projects, not the VAST experience).
+            also = hybrid.search(ctx.conn, question, ctx.embedder.embed_query(question),
+                                 CANDIDATES, ctx.table, None, None)
+            hits = _fuse(hits, also)
+            timings["question"] = round((time.perf_counter() - started) * 1000)
         method = "R3"
     else:
         started = time.perf_counter()
@@ -201,6 +242,8 @@ def search_portfolio(args: SearchArgs, ctx: PortfolioContext) -> ToolResult:
     chosen = {h.id for h in kept}
     trace = {
         "query_used": query,
+        "question_used": question,
+        "types": list(args.types) if args.types else None,
         "method": method,
         "rerank": reranked,
         "results": [

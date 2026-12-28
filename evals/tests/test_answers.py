@@ -205,4 +205,52 @@ def test_the_groq_workflow_can_judge_saved_answers_again():
     pick = steps["Pick the cases"]
     assert "REPLAY" in pick["env"] and "groq/(t1|t3-rep[123])-[0-9]+" in pick["run"]
     push = steps["Push the results branch"]
-    assert "groq/rejudge-" in push["env"]["BRANCH"] and "REPLAY" in push["env"]
+    assert "groq/rejudge-" in flow["jobs"]["t1"]["env"]["BRANCH"] and "REPLAY" in push["env"]
+
+
+def test_the_judge_stays_under_groqs_output_tokens_a_minute():
+    """Groq's free qwen has 1,000 output tokens a minute and counts max_tokens in full. Without
+    a cap Promptfoo asks for 1,024, and every call was refused (run 49544262658)."""
+    yaml = pytest.importorskip("yaml")
+    text = (Path(__file__).resolve().parents[1] / "answers" / "promptfooconfig.yaml").read_text(
+        encoding="utf-8")
+    judge = yaml.safe_load(text)["defaultTest"]["options"]["provider"]["config"]
+    calls_a_minute = 60_000 // judge["minIntervalMs"] + 1  # one at second 0 and each interval
+    assert judge["max_tokens"] * calls_a_minute <= 1000
+
+
+def test_the_answers_are_pushed_before_the_judge_and_never_judged_by_their_own_fallback():
+    """ADR-0026: T3 rep 1 lost 25 answers twice to a judge that ran out of time, and the
+    agent's fallback to qwen spent the judge's quota."""
+    import yaml
+    flow = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "workflows"
+                           / "groq.yml").read_text(encoding="utf-8"))
+    job = flow["jobs"]["t1"]
+    names = [s.get("name") for s in job["steps"]]
+    order = ["T1, live", "Push the answers", "Split the judging", "Judge, part 1",
+             "Judge, part 2", "Judge, part 3", "Judge, part 4", "Merge the judged batches",
+             "Push the results branch"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    steps = {s.get("name"): s for s in job["steps"]}
+    assert steps["T1, live"]["env"]["EVAL_JUDGE"] == "off"
+    assert "EVAL_REPLAY" in steps["Push the answers"]["run"]
+    assert "always()" in steps["Push the answers"]["if"]
+    judges = [steps[f"Judge, part {i}"] for i in range(1, 5)]
+    assert all("EVAL_JUDGE" not in j["env"] and "always()" in j["if"] for j in judges)
+    # ADR-0028: each batch keeps its own file, and the merge takes what finished
+    assert all(f"judged-{i}.json" in j["run"] for i, j in enumerate(judges, start=1))
+    assert "judge_batches.py merge" in steps["Merge the judged batches"]["run"]
+    # 2026-12-15: a merge of nothing removed the answers file, and the push committed that
+    merge = steps["Merge the judged batches"]["run"]
+    assert "rm " not in merge and merge.index("merged.json") < merge.index("mv ")
+    assert "missing" in steps["Push the results branch"]["run"]
+    assert "rev-list" in steps["Fetch the saved answers"]["run"]
+    # each step's limit is under the job's, so the pushes after it still run
+    assert steps["T1, live"]["timeout-minutes"] + sum(j["timeout-minutes"] for j in judges) < \
+        job["timeout-minutes"] <= 360
+    judge = (Path(__file__).resolve().parents[1] / "answers" / "promptfooconfig.yaml").read_text(
+        encoding="utf-8")
+    judge_config = yaml.safe_load(judge)["defaultTest"]["options"]["provider"]["config"]
+    judge_model = judge_config["model"].split(":")[-1]
+    assert judge_model not in job["env"]["GROQ_FALLBACK_MODELS"]
+    assert float(job["env"]["ROUTER_MAX_MINUTE_WAIT"]) > 30

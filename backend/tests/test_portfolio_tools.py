@@ -139,11 +139,14 @@ def test_without_a_ranker_the_search_is_r3(searched):
     assert trace["method"] == "R3" and trace["rerank"] is None
 
 
-def test_the_type_filter_runs_first_so_the_model_reads_only_what_can_be_returned(searched):
+def test_the_type_filter_holds_for_the_models_query_not_the_visitors_words(searched):
+    # The model's types filter its own query before ranking; the visitor's question, searched
+    # too on the first search (ADR-0027), takes every type (T3 of 2026-12-14, d1-016, d1-022).
     ranker = Ranker(Ranking(["r3#all", "r1#all"], 2300))
     trace = searched(ranker, types=["project"]).trace_view
-    assert ranker.got[2] == ["r1#all", "r3#all"]
-    assert [r["chunk_id"] for r in trace["results"]] == ["r3#all", "r1#all"]
+    assert ranker.got[2][:2] == ["r1#all", "r3#all"]  # in both lists, so ranked first
+    assert {"r0#all", "r2#all"} <= set(ranker.got[2])  # faq records, from the visitor's words
+    assert [r["chunk_id"] for r in trace["results"]][:2] == ["r3#all", "r1#all"]
 
 
 def test_one_candidate_needs_no_ranking(searched):
@@ -388,3 +391,65 @@ def test_only_the_first_search_of_a_turn_is_reranked(monkeypatch):
     assert ranker.got is None
     assert second.trace_view["method"] == "R3"
     assert second.trace_view["rerank"]["fallback"] == "later_search"
+
+
+def by_query(monkeypatch, question, query="Ainsof availability"):
+    """search_portfolio where the model's query and the visitor's question find different chunks."""
+    calls = []
+
+    def search(conn, q, vector, k, table, timings, wanted=None):
+        calls.append(q)
+        found = {"Ainsof availability": ["ainsof#all", "pwa#all"],
+                 "מתי היא פנויה להתחיל?": ["preferences#all", "ainsof#all"]}.get(q, ["other#all"])
+        return [Hit(cid, cid.split("#")[0], ("all",), "text", {"vector": 0.5, "rrf": 0.1})
+                for cid in found]
+
+    monkeypatch.setattr(portfolio.hybrid, "search", search)
+    records = {r: Record(r, "project", r) for r in ("ainsof", "pwa", "preferences", "other")}
+    ctx = PortfolioContext(None, records, ("Sarah",), embedder=Embedder(), question=question)
+    first = portfolio.search_portfolio(portfolio.SearchArgs(query=query), ctx)
+    second = portfolio.search_portfolio(portfolio.SearchArgs(query=query), ctx)
+    return calls, first.trace_view, second.trace_view
+
+
+def test_the_first_search_runs_on_the_visitors_question_too(monkeypatch):
+    # T3 rep 1 of 2026-12-12, d1-016: on the model's words only, preferences#all never came.
+    calls, first, _ = by_query(monkeypatch, "מתי היא פנויה להתחיל?")
+    assert calls[:2] == ["Ainsof availability", "מתי היא פנויה להתחיל?"]
+    assert first["question_used"] == "מתי היא פנויה להתחיל?"
+    chunks = [c["chunk_id"] for c in first["candidates"]]
+    assert chunks[0] == "ainsof#all" and "preferences#all" in chunks  # in both lists, then each
+    assert "question" in first["latency_ms"]
+
+
+def test_later_searches_and_a_question_the_model_kept_run_once(monkeypatch):
+    calls, _, second = by_query(monkeypatch, "מתי היא פנויה להתחיל?")
+    assert len(calls) == 3 and second["question_used"] is None  # the follow-up is the model's
+    calls, first, _ = by_query(monkeypatch, "ainsof AVAILABILITY ", query="Ainsof availability")
+    assert len(calls) == 2 and first["question_used"] is None
+
+
+def test_fuse_keeps_each_chunk_once_in_reciprocal_rank_order():
+    a = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.9, "rrf": 0.2}) for c in ("k1", "k2", "k3")]
+    b = [Hit(f"{c}#all", c, ("all",), "t", {"vector": 0.1, "rrf": 0.1}) for c in ("k4", "k3", "k1")]
+    fused = portfolio._fuse(a, b)
+    assert [h.id for h in fused] == ["k1#all", "k3#all", "k4#all", "k2#all"]
+    assert fused[0].scores["vector"] == 0.9  # the model's query keeps its scores
+
+
+def test_the_visitors_question_searches_every_type(monkeypatch):
+    # T3 of 2026-12-14, d1-022: types=["project"] left out the VAST experience record.
+    seen = []
+
+    def search(conn, q, vector, k, table, timings, wanted=None):
+        seen.append((q, wanted))
+        return [Hit("pwa#all", "pwa", ("all",), "t", {"vector": 0.5, "rrf": 0.1})]
+
+    monkeypatch.setattr(portfolio.hybrid, "search", search)
+    records = {"pwa": Record("pwa", "project", "pwa"), "vast": Record("vast", "experience", "v")}
+    ctx = PortfolioContext(None, records, ("Sarah",), embedder=Embedder(),
+                           question="What did she deliver at VAST?")
+    view = portfolio.search_portfolio(
+        portfolio.SearchArgs(query="internship", types=["project"]), ctx).trace_view
+    assert seen == [("internship", ["pwa"]), ("What did she deliver at VAST?", None)]
+    assert view["types"] == ["project"]

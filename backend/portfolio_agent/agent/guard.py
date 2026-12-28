@@ -8,8 +8,8 @@
 - Private information. A phone number or an email in the answer is replaced with a pointer to
   the downloadable CV. Her phone is not in the knowledge base (docs/02, section 8), so this is
   the second line, for whatever the model makes up or copies from a visitor.
-- Language. At the end, whether the answer is Hebrew, English or mixed. Recorded only (a T2
-  metric), never enforced.
+- Language. At the end, whether the answer is Hebrew, English or mixed. Recorded here; the
+  loop sends a plainly wrong one back for one rewrite (ADR-0025).
 
 Text is held only as long as needed: up to the last space that is at least WINDOW characters
 from the end, and never inside something that may still turn out to be a phone or an email.

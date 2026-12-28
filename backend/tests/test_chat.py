@@ -61,9 +61,11 @@ def use(kb, monkeypatch):
     """Point the endpoint at the test database and a provider made per request."""
     providers = []
 
-    def install(*factories, enabled=True, limits=None, frozen=False):
+    def install(*factories, enabled=True, limits=None, frozen=False, checks=False):
         """`frozen` holds the clock still: the minute limit counts per calendar minute, so
-        requests on two sides of a minute's end would not add up and the test would fail."""
+        requests on two sides of a minute's end would not add up and the test would fail.
+        `checks` turns on the ADR-0025 checks, off here because most scripted models answer
+        in one round with no search."""
         providers.extend(factories)
         moment = datetime.now(UTC)
         monkeypatch.setattr(chat, "DEPS", chat.Deps(
@@ -72,6 +74,7 @@ def use(kb, monkeypatch):
             agent_enabled=lambda: enabled,
             limits=lambda: limits or Limits(), tracer=lambda: TRACES, table=TABLE,
             now=(lambda: moment) if frozen else (lambda: datetime.now(UTC)),
+            answer_checks=checks,
         ))
         BROWSER["client"] = TestClient(app)  # one visitor per test, keeping its cookie
         with psycopg.connect(DB_URL, autocommit=True) as conn:
@@ -121,6 +124,23 @@ def search(query):
 
 ANSWER = ("She built an MCP server where every write needs human approval [[git-mcp-server#all]]"
           " [[made-up#all]]. Call 050-1234567 to ask more about this project, any time.")
+
+
+def test_the_endpoint_sends_a_refusal_with_no_search_back_to_search(use):
+    # ADR-0025, T3 rep 1 d1-006: refused with no tool call. The endpoint turns the check on.
+    model = Scripted([TextDelta("That is outside what I cover."), Finish("m1")],
+                     [search("human approval MCP server"), Finish("m1")],
+                     [TextDelta("She built an MCP server with human approval "
+                                "[[git-mcp-server#all]]."), Finish("m1")])
+    use(model, checks=True)
+    status, events = post({"message": "Did she build an MCP server?",
+                           "idempotency_key": "key-search-first-1"})
+    assert status == 200 and "error" not in [e for e, _ in events]
+    assert len(model.calls) == 3 and "search_portfolio" in model.calls[1][-1]["content"]
+    shown = text(events)
+    assert "outside" not in shown and shown.startswith("She built an MCP server")
+    usage = next(d for e, d in events if e == "usage")
+    assert usage["searched_again"] is True and usage["wrong_language"] is False
 
 
 def test_a_full_turn_streams_in_order_and_saves_what_the_visitor_saw(use):
