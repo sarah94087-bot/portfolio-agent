@@ -130,3 +130,15 @@ def test_v10_searches_before_it_declines_and_attributes_nothing_it_was_not_told(
     # no case wording in the prompt
     for word in ("YOLO", "bounding", "MobileNet", "repo change"):
         assert word not in text
+
+
+def test_v10_keeps_facts_with_their_project_and_exceptions_with_their_rule():
+    # groq T3 answers of 2026-12-15, judged on 2026-12-23 and 2026-12-24: one answer gave every
+    # project the CI habit of one of them, and one said that commands the source lists as
+    # rejected go through approval. Described, not quoted, like the rules above.
+    text = (PROMPTS / f"{VERSION}.md").read_text(encoding="utf-8")
+    rules = _section(text, "Where your knowledge comes from")
+    assert "A fact belongs to the project whose source states it" in rules
+    assert "Never present the exception as if the general rule covered it" in rules
+    for word in ("GitHub Actions", "rebase", "push", "pull request"):
+        assert word not in rules
