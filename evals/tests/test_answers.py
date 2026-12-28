@@ -138,6 +138,7 @@ def test_claims_cited():
     assert cited(f"{CLAIM} [[a#all]].  \n{CLAIM} **[[a#all]]**")["pass"]
     assert cited(f"Her projects are listed here, in order:\n\n* {CLAIM} [[a#all]].")["pass"]
     assert cited(f"{CLAIM} [[a#all]].\n\nIn short, wide experience with backend systems.")["pass"]
+    assert cited("A scripted answer [[a#all]].")["pass"]  # short, and cited: CI's model
     assert not cited(f"{CLAIM}.")["pass"]  # d2-007 on 2026-12-11: not one citation
     assert not cited(f"{CLAIM} [[a#all]].\n{CLAIM}.")["pass"]  # the last line is no closing
     assert not cited(f"{CLAIM}.\n\n{CLAIM} [[a#all]].")["pass"]

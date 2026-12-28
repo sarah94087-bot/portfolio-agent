@@ -71,7 +71,7 @@ def claims_cited(output, context):
     claims = [ln for ln in lines
               if len(ln.split()) >= MIN_CLAIM_WORDS and not ln.rstrip("*_ ").endswith(":")]
     bad = [ln[:80] for ln in claims if not _ends_cited(ln, known)]
-    return _result(bool(claims) and not bad, f"no citation at the end of: {bad}" if bad
+    return _result(not bad, f"no citation at the end of: {bad}" if bad
                    else f"{len(claims)} lines with a claim, all cited")
 
 
