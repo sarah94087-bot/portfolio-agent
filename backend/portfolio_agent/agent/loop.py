@@ -13,7 +13,7 @@ one at a time, in the order the model asked for them, so the trace reads top to 
 import json
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -71,6 +71,15 @@ LANGUAGE_AGAIN = {
           "in English.",
 }
 
+# ADR-0029: gpt-oss-20b searched three times and then ended its turn with no text (groq T1 run
+# 52247149155, d2-021), and the visitor would have seen a blank answer. It is asked once more;
+# a second empty reply is an error the visitor can read.
+ANSWER_NOW = (
+    "Your last reply was empty. Answer the visitor's question now, in its language, and end "
+    "every claim about Sarah with its [[chunk_id]] from your tools' results. If the results "
+    "hold nothing on what was asked, say so."
+)
+
 
 def _wrong_language(question: str, answer: str) -> str | None:
     """The question's language when the answer fails the eval's language_matches, else None.
@@ -125,6 +134,7 @@ class TurnResult:
     uncited: bool = False  # it still cited nothing after that
     searched_again: bool = False  # it answered with no search and was sent to search (ADR-0025)
     wrong_language: bool = False  # still not in the question's language after the revision
+    empty_retry: bool = False  # the reply came back empty and was asked for again (ADR-0029)
 
 
 def _cites(text: str, found: set[str]) -> bool:
@@ -163,9 +173,11 @@ async def run_turn(
     max_rounds: int = MAX_ROUNDS,
     search_first: bool = False,
     match_language: bool = False,
+    has_card: Callable[[], bool] = lambda: False,
 ) -> TurnResult:
     """`search_first` and `match_language` turn on the ADR-0025 checks. The chat endpoint sets
-    both; they are off here so that tests of the loop's other parts need no search or language."""
+    both; they are off here so that tests of the loop's other parts need no search or language.
+    `has_card` says whether a card already went out: then a turn with no text is not blank."""
     text_filter = text_filter or OutputGuard(CitationFilter(), prompt.canary())
     messages: list[Message] = [
         {"role": "system", "content": system_prompt},
@@ -188,6 +200,7 @@ async def run_turn(
     revise_reason = "uncited"
     searched = False  # whether any tool ran in this turn
     searched_again = wrong_lang = False
+    empty_retry = False
     cut: dict[str, Any] | None = None  # the summary that cuts the text the visitor saw
 
     async def out(event: str, data: dict[str, Any]) -> None:
@@ -197,8 +210,8 @@ async def run_turn(
             shown["citations"] += 1
         await emit(event, data)
 
-    # One round more than max_rounds is possible, and only for the citation revision.
-    for rounds in range(1, max_rounds + 2):
+    # Two rounds more than max_rounds are possible: one after an empty reply, one to revise.
+    for rounds in range(1, max_rounds + 3):
         last = rounds >= max_rounds or revising is not None
         tools = [] if last else registry.schemas(ctx)
         step += 1
@@ -273,6 +286,13 @@ async def run_turn(
 
         if getattr(text_filter, "blocked", None):
             break
+        if ((not calls or last) and revising is None and not "".join(round_text).strip()
+                and not has_card()):
+            if empty_retry:
+                raise ProviderError("empty_answer", "the answer came back empty twice")
+            empty_retry = True
+            messages.append({"role": "user", "content": ANSWER_NOW})
+            continue
         if not calls:
             text = "".join(round_text)
             needs_cites = (allowed and len(text.split()) >= MIN_UNCITED_WORDS
@@ -370,7 +390,7 @@ async def run_turn(
         blocked=blocked, redacted=getattr(text_filter, "redacted", 0),
         language=getattr(text_filter, "language", None),
         revised=revised, uncited=uncited,
-        searched_again=searched_again, wrong_language=wrong_lang,
+        searched_again=searched_again, wrong_language=wrong_lang, empty_retry=empty_retry,
     )
 
 

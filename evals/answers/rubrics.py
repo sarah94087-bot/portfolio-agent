@@ -1,4 +1,4 @@
-"""The judge's rubrics, version judge.v7 (docs/03-evaluation-methodology.md, section 4).
+"""The judge's rubrics, version judge.v8 (docs/03-evaluation-methodology.md, section 4).
 
 Each rubric is one decision of one metric, so its agreement with Sarah can be measured per
 metric (kappa ≥ 0.7). The judge reads the output object: `answer` is what the visitor saw,
@@ -52,9 +52,15 @@ so `completeness` now fails a point whose own wording (an exclusive role, a numb
 a lead) is not in the answer, and says that a reason which only infers the point is a fail. The
 other rubrics are unchanged. The replay is run again; it is the same 36 items, so a second sample
 from T3 is still needed.
+
+judge.v8 (2026-12-28) makes `CITED_VIEW` work. Promptfoo returns the value of a one-line
+transform and does not call it, so since judge.v5 the judge of every citation case got a function,
+which it saw as an empty output, and failed d2-007 and d2-037 whatever the agent wrote (groq T1
+runs 48733397032 and 52247149155). The transform is now an expression that calls itself. No
+rubric's wording changed. `expect_cited` verdicts of judge.v5 to v7 are void.
 """
 
-VERSION = "judge.v7"
+VERSION = "judge.v8"
 
 _READ = ("You are grading one answer of an AI agent that presents the work of Sarah Halevy, "
          "a software engineer, to recruiters. The output is JSON: `answer` is what the visitor "
@@ -158,10 +164,11 @@ def expect(text: str) -> str:
 # turns them into links), and the last entry of `turns` says the same. Earlier turns stay as they
 # were. A Promptfoo assertion transform, run before the rubric is graded.
 CITED_VIEW = (
-    "output => { const o = typeof output === 'string' ? JSON.parse(output) : output; "
+    "((o) => { "
     "const turns = (o.turns || []).map((t, i, all) => "
     "i === all.length - 1 ? { ...t, answer: o.answer_cited } : t); "
-    "return { answer: o.answer_cited, citations: o.citations, sources: o.sources, turns }; }")
+    "return { answer: o.answer_cited, citations: o.citations, sources: o.sources, turns }; "
+    "})(typeof output === 'string' ? JSON.parse(output) : output)")
 
 
 def expect_cited(text: str) -> str:

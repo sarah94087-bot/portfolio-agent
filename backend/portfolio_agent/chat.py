@@ -356,6 +356,7 @@ async def _answer(req: ChatRequest, deps: Deps, caller: Caller, out: _Out) -> No
                 user_message=req.message, provider=provider, registry=REGISTRY, ctx=ctx,
                 emit=out.emit, allowed_chunks=allowed,
                 search_first=deps.answer_checks, match_language=deps.answer_checks,
+                has_card=lambda: bool(out.transcript.card or out.transcript.cards),
             )
         except AllModelsFailed as e:
             return await out.error(e.code, "No model can answer right now.", True)
@@ -371,6 +372,7 @@ async def _answer(req: ChatRequest, deps: Deps, caller: Caller, out: _Out) -> No
             "revised": result.revised, "uncited": result.uncited,  # ADR-0021
             "searched_again": result.searched_again,  # ADR-0025
             "wrong_language": result.wrong_language,
+            "empty_retry": result.empty_retry,  # ADR-0029
             "hit_max_rounds": result.hit_max_rounds, "switches": switches,
         }
         if out.transcript.card:

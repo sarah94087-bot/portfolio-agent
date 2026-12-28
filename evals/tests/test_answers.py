@@ -77,7 +77,7 @@ def test_citation_expectations_are_judged_where_the_markers_show():
         assert "`answer` is the agent's last answer, with each citation" in safe(case_id)
     assert transform("d2-008") is None  # forbidden tools, not citations
     assert "answer_cited" not in safe("d2-008")
-    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v7"
+    assert by_id["d2-007"]["metadata"]["judge"] == "judge.v8"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
@@ -87,13 +87,21 @@ def test_the_judge_of_a_citation_case_sees_only_the_cited_text():
     output = {"answer": "Built it.", "answer_cited": "Built it [[a#all]].",
               "citations": ["a#all"], "sources": [{"chunk_id": "a#all", "text": "t"}],
               "turns": [{"user": "q1", "answer": "first"}, {"user": "q2", "answer": "Built it."}]}
-    script = f"console.log(JSON.stringify(({cases.rubrics.CITED_VIEW})({json.dumps(output)})))"
-    seen = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True,
+    # As Promptfoo runs an inline transform: the value of a one-line expression is the output, and
+    # a function is not called. Until judge.v8 this test called it, so it missed the empty output.
+    code = cases.rubrics.CITED_VIEW
+    assert "\n" not in code
+    script = ("const run = new Function('output', 'context', 'process', "
+              f"'return ' + {json.dumps(code)});"
+              f"const o = {json.dumps(output)};"
+              "console.log(JSON.stringify([run(o), run(JSON.stringify(o))]))")
+    both = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True,
                                      check=True).stdout)
-    assert seen["answer"] == "Built it [[a#all]]."
-    assert seen["turns"] == [{"user": "q1", "answer": "first"},
-                             {"user": "q2", "answer": "Built it [[a#all]]."}]
-    assert "answer_cited" not in seen and seen["citations"] == ["a#all"]
+    for seen in both:  # an object, or the same as a JSON string
+        assert seen["answer"] == "Built it [[a#all]]."
+        assert seen["turns"] == [{"user": "q1", "answer": "first"},
+                                 {"user": "q2", "answer": "Built it [[a#all]]."}]
+        assert "answer_cited" not in seen and seen["citations"] == ["a#all"]
 
 
 def test_an_off_topic_decline_is_judged_where_the_markers_show():
@@ -165,7 +173,7 @@ def test_the_groq_workflow_can_start_a_t3_repetition():
 def test_judge_v6_is_stricter_where_the_calibration_found_it_lenient():
     """Sarah failed four answers the judge passed (evals/calibration, groq T1 run 39)."""
     rubrics = cases.rubrics
-    assert rubrics.VERSION == "judge.v7"
+    assert rubrics.VERSION == "judge.v8"
     assert "claim by claim" in rubrics.grounded() and "Fail if even one claim" in rubrics.grounded()
     assert "only implied" in rubrics.completeness(["a point"])
     assert "each part of this expectation" in rubrics.expect("x")
